@@ -1,5 +1,5 @@
 use crate::Reader;
-use crate::errors::Result;
+use crate::errors::{ErrorKind, Result};
 use crate::fsshttpb::data::compact_u64::CompactU64;
 use crate::fsshttpb::data::object_types::ObjectType;
 use crate::fsshttpb::data::stream_object::ObjectHeader;
@@ -37,7 +37,8 @@ impl DataElement {
         // ever materialising the full payload.
         let size = CompactU64::parse(reader)?.value();
         let blob = FileBlob::from_source(reader.source(), reader.position(), size);
-        reader.advance(size as usize)?;
+        // A size beyond `usize` can't fit in the remaining data either.
+        reader.advance(usize::try_from(size).map_err(|_| ErrorKind::UnexpectedEof)?)?;
 
         ObjectHeader::try_parse_end_8(reader, ObjectType::DataElement)?;
 

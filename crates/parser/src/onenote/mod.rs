@@ -337,9 +337,12 @@ impl<FS: FileSystem> Parser<FS> {
                 .unwrap_or_default();
 
             if is_toc {
-                traversal.depth += 1;
+                // `depth` is below MAX_SECTION_GROUP_NESTING_DEPTH (checked
+                // above) and restored after the nested parse, so neither
+                // operation saturates.
+                traversal.depth = traversal.depth.saturating_add(1);
                 let group = self.parse_notebook_nested(entry.to_path(), traversal);
-                traversal.depth -= 1;
+                traversal.depth = traversal.depth.saturating_sub(1);
 
                 return group.map(|group| SectionGroup {
                     file_identity: group.file_identity,

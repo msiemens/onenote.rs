@@ -94,7 +94,8 @@ pub(crate) fn parse_vec_u16(prop_type: PropertyType, object: &Object) -> Result<
 
     let vec = data
         .chunks_exact(2)
-        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+        .filter_map(|v| v.first_chunk::<2>().copied())
+        .map(u16::from_le_bytes)
         .collect();
 
     Ok(Some(vec))
@@ -107,7 +108,8 @@ pub(crate) fn parse_vec_u32(prop_type: PropertyType, object: &Object) -> Result<
 
     let vec = data
         .chunks_exact(4)
-        .map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        .filter_map(|v| v.first_chunk::<4>().copied())
+        .map(u32::from_le_bytes)
         .collect();
 
     Ok(Some(vec))
@@ -120,7 +122,8 @@ pub(crate) fn parse_vec_i32(prop_type: PropertyType, object: &Object) -> Result<
 
     let vec = data
         .chunks_exact(4)
-        .map(|v| i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        .filter_map(|v| v.first_chunk::<4>().copied())
+        .map(i32::from_le_bytes)
         .collect();
 
     Ok(Some(vec))

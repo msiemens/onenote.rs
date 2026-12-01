@@ -87,16 +87,26 @@ impl FileBlob {
     /// For in-memory backings the read cursor is over a refcount-shared
     /// slice; for lazy-read backings the bytes are fetched on demand in
     /// chunks sized by the caller's read buffer.
+    ///
+    /// A blob whose range lies outside its source yields an I/O error once
+    /// the read reaches the end of the source.
     pub(crate) fn read(&self) -> Box<dyn Read> {
+        // A saturated end lies past the end of any source, so reads fail
+        // there instead of wrapping around.
+        let end = self.offset.saturating_add(self.size);
         if let Some(buf) = self.source.as_bytes() {
-            let start = self.offset as usize;
-            let end = start + self.size as usize;
-            return Box::new(Cursor::new(buf.slice(start..end)));
+            let range = usize::try_from(self.offset)
+                .ok()
+                .zip(usize::try_from(end).ok())
+                .filter(|&(start, end)| start <= end && end <= buf.len());
+            if let Some((start, end)) = range {
+                return Box::new(Cursor::new(buf.slice(start..end)));
+            }
         }
         Box::new(FileBlobReader {
             source: self.source.clone(),
             offset: self.offset,
-            end: self.offset + self.size,
+            end,
         })
     }
 }
@@ -110,15 +120,15 @@ impl Debug for FileBlob {
         // Read up to 32 bytes from each end via `read_at` so the preview is
         // identical regardless of whether the source is in-memory or
         // lazy-backed. Errors fall back to a size-only line.
-        let len = self.size as usize;
-        let head_len = len.min(32);
-        let tail_offset = len.saturating_sub(32);
-        let tail_len = len - tail_offset;
+        let len = self.size;
+        // At most 32, so the cast is lossless.
+        let preview_len = len.min(32) as usize;
 
-        let head = self.source.read_at(self.offset, head_len);
-        let tail = self
-            .source
-            .read_at(self.offset + tail_offset as u64, tail_len);
+        let head = self.source.read_at(self.offset, preview_len);
+        let tail = match self.offset.checked_add(len.saturating_sub(32)) {
+            Some(tail_offset) => self.source.read_at(tail_offset, preview_len),
+            None => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        };
 
         match (head, tail) {
             (Ok(head), Ok(tail)) => {
@@ -178,10 +188,21 @@ impl Read for FileBlobReader {
         if remaining == 0 {
             return Ok(0);
         }
+        // At most `buf.len()`, so the cast is lossless.
         let n = (buf.len() as u64).min(remaining) as usize;
         let bytes = self.source.read_at(self.offset, n)?;
-        buf[..n].copy_from_slice(&bytes);
-        self.offset += n as u64;
+        let short_read = || {
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "file source returned fewer bytes than requested",
+            )
+        };
+        buf.get_mut(..n)
+            .filter(|dest| dest.len() == bytes.len())
+            .ok_or_else(short_read)?
+            .copy_from_slice(&bytes);
+        // `n` is at most `end - offset`, so this never saturates.
+        self.offset = self.offset.saturating_add(n as u64);
         Ok(n)
     }
 }

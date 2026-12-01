@@ -14,6 +14,7 @@ use crate::onenote::math_inline_object::{MathInlineObject, parse_math_inline_obj
 use crate::onenote::note_tag::{NoteTag, parse_note_tags};
 use crate::onestore::ObjectSpace;
 use itertools::Itertools;
+use std::ops::Range;
 
 /// A rich text paragraph.
 ///
@@ -528,7 +529,9 @@ pub(crate) fn parse_rich_text(
         .into_iter()
         .enumerate()
         .map(|(i, (object_type, embedded_data))| {
-            let i = i - objects_without_ref;
+            // `objects_without_ref` grows by at most one per object, so it
+            // is at most `i` here and this never saturates.
+            let i = i.saturating_sub(objects_without_ref);
 
             let object_ref = data.text_run_data_object.get(i);
             let is_valid_ref = object_ref
@@ -546,7 +549,7 @@ pub(crate) fn parse_rich_text(
                 if is_valid_ref
                     && (object_type == INK_END_OF_LINE_BLOB || object_type == INK_SPACE_BLOB)
                 {
-                    objects_without_ref += 1;
+                    objects_without_ref = objects_without_ref.saturating_add(1);
                 }
             }
 
@@ -687,11 +690,19 @@ fn fix_leading_vt_misalignment(
         _ => return,
     };
 
+    // Shifting the remaining run ends down by one needs each of them to be
+    // past the leading VT. A zero is malformed; leave such input untouched.
+    let Some(shifted_indices) = indices
+        .iter()
+        .skip(1)
+        .map(|idx| idx.checked_sub(1))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+
     text.remove(0);
-    indices.remove(0);
-    for idx in indices.iter_mut() {
-        *idx -= 1;
-    }
+    *indices = shifted_indices;
     if drop_trailing_style {
         styles.pop();
     }
@@ -709,14 +720,7 @@ fn extract_hyperlinks(
     let mut links = Vec::new();
     let mut search_from = 0;
 
-    while let Some(relative_start) = text[search_from..].find(HYPERLINK_MARKER) {
-        let marker_start = search_from + relative_start;
-        let target_start = marker_start + HYPERLINK_MARKER.len();
-        let Some(relative_end) = text[target_start..].find('"') else {
-            break;
-        };
-        let target_end = target_start + relative_end;
-        let marker_end = target_end + '"'.len_utf8();
+    while let Some((marker_start, target, marker_end)) = next_hyperlink_marker(text, search_from) {
         search_from = marker_end;
 
         let marker_start_utf16 = byte_to_utf16(text, marker_start);
@@ -749,24 +753,43 @@ fn extract_hyperlinks(
         let Some(first) = first else {
             continue;
         };
-        let start = runs[first].start.max(marker_end_utf16);
-        let mut end = runs[first].end;
-        for run in &runs[first + 1..] {
+        let mut link_runs = runs.iter().skip(first);
+        let Some(first_run) = link_runs.next() else {
+            continue;
+        };
+        let start = first_run.start.max(marker_end_utf16);
+        let mut end = first_run.end;
+        for run in link_runs {
             if run.start != end || !run.style.hyperlink || run.style.hidden {
                 break;
             }
             end = run.end;
         }
-        if start < end && target_start < target_end {
-            links.push(TextHyperlink {
-                target: text[target_start..target_end].to_owned(),
-                start,
-                end,
-            });
+        if start < end && target.start < target.end {
+            if let Some(target) = text.get(target) {
+                links.push(TextHyperlink {
+                    target: target.to_owned(),
+                    start,
+                    end,
+                });
+            }
         }
     }
 
     links
+}
+
+/// Find the next `HYPERLINK "<target>"` marker in `text` at or after the byte
+/// offset `from`.
+///
+/// Returns the byte offset of the marker start, the byte range of the target,
+/// and the byte offset just past the closing quote.
+fn next_hyperlink_marker(text: &str, from: usize) -> Option<(usize, Range<usize>, usize)> {
+    let marker_start = from.checked_add(text.get(from..)?.find(HYPERLINK_MARKER)?)?;
+    let target_start = marker_start.checked_add(HYPERLINK_MARKER.len())?;
+    let target_end = target_start.checked_add(text.get(target_start..)?.find('"')?)?;
+    let marker_end = target_end.checked_add('"'.len_utf8())?;
+    Some((marker_start, target_start..target_end, marker_end))
 }
 
 struct TextRun<'a> {
@@ -794,8 +817,11 @@ fn text_runs<'a>(total: u32, indices: &[u32], styles: &'a [ParagraphStyling]) ->
         .collect()
 }
 
+/// The UTF-16 length of `text` up to the byte offset `byte`, which must be a
+/// char boundary. Saturates at `u32::MAX`.
 fn byte_to_utf16(text: &str, byte: usize) -> u32 {
-    u32::try_from(text[..byte].encode_utf16().count()).unwrap_or(u32::MAX)
+    let prefix = text.get(..byte).unwrap_or(text);
+    u32::try_from(prefix.encode_utf16().count()).unwrap_or(u32::MAX)
 }
 
 fn parse_style(data: paragraph_style_object::Data) -> ParagraphStyling {
@@ -827,7 +853,9 @@ fn parse_style(data: paragraph_style_object::Data) -> ParagraphStyling {
 
 #[cfg(test)]
 mod tests {
-    use super::{HYPERLINK_MARKER, ParagraphStyling, extract_hyperlinks};
+    use super::{
+        HYPERLINK_MARKER, ParagraphStyling, extract_hyperlinks, fix_leading_vt_misalignment,
+    };
 
     fn style(hyperlink: bool, hidden: bool) -> ParagraphStyling {
         ParagraphStyling {
@@ -901,5 +929,31 @@ mod tests {
 
         let complete = format!("{HYPERLINK_MARKER}https://example.test\"label");
         assert!(extract_hyperlinks(&complete, &[], &[style(false, false)]).is_empty());
+    }
+
+    #[test]
+    fn fixes_leading_vt_misalignment() {
+        let mut text = "\u{000B}ab".to_string();
+        let mut indices = vec![1, 2];
+        let mut styles = vec![style(false, false); 3];
+
+        fix_leading_vt_misalignment(&mut text, &mut indices, &mut styles);
+
+        assert_eq!(text, "ab");
+        assert_eq!(indices, vec![1]);
+        assert_eq!(styles.len(), 2);
+    }
+
+    #[test]
+    fn leaves_leading_vt_with_zero_run_index_untouched() {
+        let mut text = "\u{000B}ab".to_string();
+        let mut indices = vec![1, 0];
+        let mut styles = vec![style(false, false); 3];
+
+        fix_leading_vt_misalignment(&mut text, &mut indices, &mut styles);
+
+        assert_eq!(text, "\u{000B}ab");
+        assert_eq!(indices, vec![1, 0]);
+        assert_eq!(styles.len(), 3);
     }
 }

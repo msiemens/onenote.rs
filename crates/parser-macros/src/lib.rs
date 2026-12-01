@@ -111,15 +111,19 @@ fn process_fields(data: &syn::Data, attrs: &Vec<syn::Attribute>) -> TokenStream 
                         let pad_to_alignment = attrs.iter().find_map(|a| {
                             if a.path().is_ident("pad_to_alignment") {
                                 let padding: Expr = a.parse_args().expect("pad_to_alignment must have a single argument. For example, to align to 8 bytes, use #[pad_to_alignment(8)].");
+                                // The generated code can't panic: the reader only moves
+                                // forward (so `remaining` never grows), `checked_rem` handles
+                                // a zero alignment, and the remainder is below `padding`.
                                 Some(quote_spanned! {padding.span() =>
                                     {
                                         let remaining_1 = reader.remaining();
-                                        let field_size = _parse_remaining_0 - remaining_1;
-                                        let padding = #padding;
-                                        let k = field_size / padding + 1;
-                                        // Want (field_size + advance = k * padding) for some k.
-                                        //    => advance = k * padding - field_size
-                                        let advance_by = (k * (#padding) - field_size) % padding;
+                                        let field_size = _parse_remaining_0.saturating_sub(remaining_1);
+                                        let padding: usize = #padding;
+                                        // Advance to the next multiple of `padding`.
+                                        let advance_by = match field_size.checked_rem(padding) {
+                                            None | Some(0) => 0,
+                                            Some(rem) => padding.saturating_sub(rem),
+                                        };
                                         reader.advance(advance_by)?;
                                     }
                                 })
@@ -134,7 +138,9 @@ fn process_fields(data: &syn::Data, attrs: &Vec<syn::Attribute>) -> TokenStream 
                                 Some(quote_spanned! {offset.span() =>
                                     {
                                         let remaining_1 = reader.remaining();
-                                        let actual_offset = _parse_remaining_0 - remaining_1;
+                                        // The reader only moves forward, so `remaining`
+                                        // never grows.
+                                        let actual_offset = _parse_remaining_0.saturating_sub(remaining_1);
                                         let expected_offset = #offset;
                                         if actual_offset != expected_offset {
                                             return Err(crate::errors::ErrorKind::ParseValidationFailed(

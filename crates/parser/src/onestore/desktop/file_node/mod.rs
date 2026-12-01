@@ -248,8 +248,9 @@ impl FileNode {
             0 => FileNodeData::Null,
             other => {
                 log::warn!("Unknown node type: {:#0x}, size {}", other, size);
-                let size_used = remaining_0 - remaining_1;
-                if size_used > size {
+                // The reader only moves forward, so `remaining` never grows.
+                let size_used = remaining_0.saturating_sub(remaining_1);
+                let Some(remaining_size) = size.checked_sub(size_used) else {
                     return Err(ErrorKind::MalformedOneNoteFileData(
                         format!(
                             "Unknown node consumed more bytes than declared size. Node type: {:#0x}, consumed: {}, declared: {}",
@@ -258,15 +259,14 @@ impl FileNode {
                         .into(),
                     )
                     .into());
-                }
+                };
 
-                let remaining_size = size - size_used;
                 FileNodeData::UnknownNode(UnknownNode::parse(reader, remaining_size)?)
             }
         };
 
         let remaining_2 = reader.remaining();
-        let actual_size = remaining_0 - remaining_2;
+        let actual_size = remaining_0.saturating_sub(remaining_2);
 
         let node = Self {
             node_type_id: node_id,
@@ -279,9 +279,11 @@ impl FileNode {
 
         // The stored size can be incorrect when node_id is zero
         if actual_size != size && node_id != 0 {
-            println!(
+            log::debug!(
                 "Incorrect structure size: {:#?} (expected size {}, but was {})",
-                node, size, actual_size
+                node,
+                size,
+                actual_size
             );
 
             Err(ErrorKind::MalformedOneNoteFileData(

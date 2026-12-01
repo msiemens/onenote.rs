@@ -79,7 +79,7 @@ impl OneStorePackaging {
 /// - Using the transaction-log end as the packaging start appears undocumented in the spec;
 ///   we rely on observed file layouts.
 pub(crate) fn embedded_packaging_offset(source: &Arc<dyn FileSource>) -> Option<usize> {
-    let total = source.byte_length() as usize;
+    let total = usize::try_from(source.byte_length()).ok()?;
     let mut reader = crate::reader::Reader::from_source(source.clone());
     let start = reader.remaining();
 
@@ -89,7 +89,7 @@ pub(crate) fn embedded_packaging_offset(source: &Arc<dyn FileSource>) -> Option<
     }
     let offset = usize::try_from(end).ok()?;
 
-    if offset + 16 * 4 > total {
+    if offset.checked_add(16 * 4)? > total {
         return None;
     }
 
@@ -124,7 +124,9 @@ fn parse_header_log_end(reader: Reader, start: u64) -> Result<(OneStoreHeader, u
         .ok_or_else(|| {
             ErrorKind::MalformedOneStoreData("transaction log offset overflow".into())
         })?;
-    let read = start - reader.remaining() as u64;
+    let read = start
+        .checked_sub(reader.remaining() as u64)
+        .ok_or_else(|| ErrorKind::MalformedOneStoreData("header size underflow".into()))?;
     if end < read {
         return Err(
             ErrorKind::MalformedOneStoreData("transaction log offset underflow".into()).into(),

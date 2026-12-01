@@ -87,7 +87,12 @@ impl<'a> Object {
             .into());
         }
 
-        if props.context_ids().len() + props.object_space_ids().len() != referenced_cells.len() {
+        if props
+            .context_ids()
+            .len()
+            .checked_add(props.object_space_ids().len())
+            != Some(referenced_cells.len())
+        {
             return Err(ErrorKind::MalformedOneStoreData(
                 "object space/context array sizes do not match".into(),
             )

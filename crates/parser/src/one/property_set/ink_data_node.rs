@@ -25,8 +25,7 @@ pub(crate) fn parse(object: &Object, ctx: &mut ParserContext) -> Result<Data> {
             vec![]
         });
     let bounding_box = simple::parse_vec_i32(PropertyType::InkBoundingBox, object)?
-        .filter(|values| values.len() == 4)
-        .map(|values| [values[0], values[1], values[2], values[3]]);
+        .and_then(|values| <[i32; 4]>::try_from(values).ok());
 
     Ok(Data {
         strokes,

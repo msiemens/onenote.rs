@@ -54,13 +54,15 @@ impl ParseContext {
             .into());
         }
 
-        self.list_depth += 1;
+        // Below MAX_FILE_NODE_LIST_NESTING_DEPTH, checked above.
+        self.list_depth = self.list_depth.saturating_add(1);
         Ok(())
     }
 
     /// Leave a file node list entered with [`Self::enter_file_node_list`].
     pub(crate) fn exit_file_node_list(&mut self) {
-        self.list_depth -= 1;
+        // Paired with a successful `enter_file_node_list`, so never saturates.
+        self.list_depth = self.list_depth.saturating_sub(1);
     }
 
     /// Returns the maximum number of nodes in the provided node list

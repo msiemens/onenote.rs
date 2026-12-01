@@ -32,6 +32,22 @@ impl FileNodeListFragment {
     }
 
     fn parse(reader: crate::Reader, context: &mut ParseContext, size: usize) -> Result<Self> {
+        // The header (16 bytes), the next fragment reference (12 bytes) and
+        // the footer (8 bytes) frame the file nodes.
+        let nodes_capacity = size.checked_sub(36).ok_or_else(|| {
+            onestore_parse_error!(
+                "FileNodeListFragment is too small: {size} bytes, need at least 36"
+            )
+        })?;
+        // Bytes left for file nodes after `file_node_size` bytes of nodes.
+        let space_left = |file_node_size: usize| {
+            nodes_capacity.checked_sub(file_node_size).ok_or_else(|| {
+                onestore_parse_error!(
+                    "FileNodeListFragment nodes overrun the fragment: {file_node_size} bytes of nodes, room for {nodes_capacity}"
+                )
+            })
+        };
+
         let header = FileNodeListHeader::parse(reader)?;
         let mut file_nodes: Vec<FileNode> = Vec::new();
         let mut file_node_size: usize = 0;
@@ -44,22 +60,25 @@ impl FileNodeListFragment {
             usize::MAX
         });
 
-        while size - 36 - file_node_size >= 4 && maximum_node_count > 0 {
+        while space_left(file_node_size)? >= 4 && maximum_node_count > 0 {
             let file_node = FileNode::parse(reader, context)?;
-            file_node_size += file_node.size;
+            // A saturated sum fails the `space_left` check.
+            file_node_size = file_node_size.saturating_add(file_node.size);
 
             if !matches!(
                 file_node.fnd,
                 FileNodeData::ChunkTerminatorFND | FileNodeData::Null
             ) {
-                maximum_node_count -= 1;
+                // The loop condition checked `maximum_node_count > 0`.
+                maximum_node_count = maximum_node_count.saturating_sub(1);
             }
             let is_chunk_terminator = matches!(file_node.fnd, FileNodeData::ChunkTerminatorFND);
             if !matches!(file_node.fnd, FileNodeData::Null) {
                 file_nodes.push(file_node);
             }
 
-            let consumed = remaining_0 - reader.remaining();
+            // The reader only moves forward, so `remaining` never grows.
+            let consumed = remaining_0.saturating_sub(reader.remaining());
             if consumed != file_node_size {
                 return Err(ErrorKind::MalformedOneNoteFileData(
                     format!(
@@ -76,7 +95,7 @@ impl FileNodeListFragment {
 
         context.update_remaining_nodes_in_fragment(&header, maximum_node_count);
 
-        let padding_length = size - 36 - file_node_size;
+        let padding_length = space_left(file_node_size)?;
         reader.advance(padding_length)?;
 
         let next_fragment = FileChunkReference64x32::parse(reader)?;
@@ -175,5 +194,36 @@ mod tests {
             fragment.file_nodes[0].fnd,
             FileNodeData::ChunkTerminatorFND
         ));
+    }
+
+    #[test]
+    fn a_fragment_smaller_than_its_frame_is_an_error() {
+        let bytes = fragment_with_stale_padding();
+        let mut reader = Reader::new(&bytes);
+        let mut context = ParseContext::new();
+        let error = FileNodeListFragment::parse(&mut reader, &mut context, 35)
+            .expect_err("35 bytes can't hold the header, next reference and footer");
+        assert!(error.to_string().contains("too small"), "{error}");
+    }
+
+    #[test]
+    fn nodes_overrunning_the_fragment_are_an_error() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&HEADER_MAGIC.to_le_bytes());
+        bytes.extend_from_slice(&0x10u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        // An unknown node type declaring 8 bytes, in a fragment with room
+        // for only 4 bytes of nodes.
+        bytes.extend_from_slice(&(0x95u32 | (8 << 10) | (1 << 31)).to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&FOOTER_MAGIC.to_le_bytes());
+
+        let mut reader = Reader::new(&bytes);
+        let mut context = ParseContext::new();
+        let error = FileNodeListFragment::parse(&mut reader, &mut context, 40)
+            .expect_err("the node doesn't fit the fragment");
+        assert!(error.to_string().contains("overrun"), "{error}");
     }
 }

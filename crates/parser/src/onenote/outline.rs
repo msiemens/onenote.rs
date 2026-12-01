@@ -336,9 +336,11 @@ fn visit_outline_item<T>(
         .into());
     }
 
-    ctx.outline.depth += 1;
+    // `depth` is below MAX_OUTLINE_NESTING_DEPTH (checked above) and
+    // restored after the nested parse, so neither operation saturates.
+    ctx.outline.depth = ctx.outline.depth.saturating_add(1);
     let result = parse(ctx);
-    ctx.outline.depth -= 1;
+    ctx.outline.depth = ctx.outline.depth.saturating_sub(1);
 
     result
 }

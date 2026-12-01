@@ -1,6 +1,7 @@
+/// A GUID literal, parsed at compile time.
 macro_rules! guid {
     ($value:literal) => {
-        crate::shared::guid::Guid::from_str($value).unwrap()
+        crate::shared::guid::Guid(uuid::uuid!($value))
     };
 }
 

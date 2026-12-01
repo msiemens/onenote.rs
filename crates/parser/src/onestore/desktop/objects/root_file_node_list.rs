@@ -11,14 +11,26 @@ use crate::onestore::desktop::objects::parse_context::ParseContext;
 // - [MS-ONESTORE 1.3.2](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-onestore/e3f4f871-f674-4198-9cb8-d67e1eeac2f3)
 #[derive(Debug)]
 pub(crate) struct RootFileNodeList {
-    pub(crate) root_object_space_index: usize,
-    pub(crate) object_spaces: Vec<ObjectSpace>,
+    /// Index of the root object space in `object_spaces`.
+    ///
+    /// Both fields are private and only set in [`Self::parse`].
+    root_object_space_index: usize,
+    object_spaces: Vec<ObjectSpace>,
     // pub(crate) file_data_store: Option<FileDataStore>,
 }
 
 impl<'a> RootFileNodeList {
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "`parse` sets the index from `position` in `object_spaces`, and neither \
+                  private field changes afterwards"
+    )]
     pub(crate) fn root_object_space(&self) -> &ObjectSpace {
         &self.object_spaces[self.root_object_space_index]
+    }
+
+    pub(crate) fn object_spaces(&self) -> &[ObjectSpace] {
+        &self.object_spaces
     }
 
     pub(crate) fn parse(

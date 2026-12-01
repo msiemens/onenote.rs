@@ -109,12 +109,12 @@ fn copy_parent_range(
         .into());
     };
 
-    if entry.c_entries_to_copy == 0 {
+    let Some(last_offset) = entry.c_entries_to_copy.checked_sub(1) else {
+        // Nothing to copy.
         return Ok(());
-    }
+    };
 
-    let last_offset = entry.c_entries_to_copy - 1;
-    entry
+    let source_end = entry
         .i_index_copy_from_start
         .checked_add(last_offset)
         .ok_or_else(|| {
@@ -137,11 +137,10 @@ fn copy_parent_range(
             )
         })?;
 
-    debug_assert!(destination_end >= entry.i_index_copy_to_start);
-
-    for offset in 0..entry.c_entries_to_copy {
-        let source_index = entry.i_index_copy_from_start + offset;
-        let destination_index = entry.i_index_copy_to_start + offset;
+    // Both ranges hold exactly `c_entries_to_copy` indices.
+    let source_range = entry.i_index_copy_from_start..=source_end;
+    let destination_range = entry.i_index_copy_to_start..=destination_end;
+    for (source_index, destination_index) in source_range.zip(destination_range) {
         let guid = parent.guid_for_index(source_index).ok_or_else(|| {
             onestore_parse_error!(
                 "GlobalIdTableEntry3FNDX references source index {} that is not present in the \
@@ -229,5 +228,43 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("24-bit index space"));
+    }
+
+    #[test]
+    fn rejects_source_range_overflow() {
+        let parent = IdMapping::new();
+        let mut current = IdMapping::new();
+
+        let error = copy_parent_range(
+            &GlobalIdTableEntry3FNDX {
+                i_index_copy_from_start: u32::MAX,
+                c_entries_to_copy: 2,
+                i_index_copy_to_start: 0,
+            },
+            Some(&parent),
+            &mut current,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("source range overflows"));
+    }
+
+    #[test]
+    fn copies_nothing_for_an_empty_range() {
+        let parent = IdMapping::new();
+        let mut current = IdMapping::new();
+
+        copy_parent_range(
+            &GlobalIdTableEntry3FNDX {
+                i_index_copy_from_start: u32::MAX,
+                c_entries_to_copy: 0,
+                i_index_copy_to_start: u32::MAX,
+            },
+            Some(&parent),
+            &mut current,
+        )
+        .unwrap();
+
+        assert_eq!(current.guid_for_index(u32::MAX), None);
     }
 }

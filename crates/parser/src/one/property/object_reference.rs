@@ -55,10 +55,10 @@ impl ObjectReference {
         // Look up the object references by offset/count and resolve them
         let object_ids = references
             .iter()
+            .enumerate()
             .skip(offset)
             .take(count as usize)
-            .enumerate()
-            .flat_map(|(index, id)| Self::resolve_id(index + offset, id, object))
+            .flat_map(|(index, id)| Self::resolve_id(index, id, object))
             .collect();
 
         Ok(Some(object_ids))
@@ -71,6 +71,10 @@ impl ObjectReference {
         Ok(offset)
     }
 
+    /// Count the object references held by `props`.
+    ///
+    /// The counts come from the file, so the sum saturates instead of
+    /// overflowing. A saturated offset then simply finds no references.
     pub(crate) fn count_references<'a>(props: impl Iterator<Item = &'a PropertyValue>) -> usize {
         props
             .map(|v| match v {
@@ -79,10 +83,10 @@ impl ObjectReference {
                 PropertyValue::PropertyValues(_, sets) => sets
                     .iter()
                     .map(|set| Self::count_references(set.values()))
-                    .sum(),
+                    .fold(0, usize::saturating_add),
                 _ => 0,
             })
-            .sum()
+            .fold(0, usize::saturating_add)
     }
 
     fn resolve_id(index: usize, id: &CompactId, object: &Object) -> Option<ExGuid> {

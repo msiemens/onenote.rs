@@ -86,7 +86,10 @@ pub(crate) struct StringInStorageBuffer {
 impl Parse for StringInStorageBuffer {
     fn parse(reader: Reader) -> Result<Self> {
         let characer_count = reader.get_u32()? as usize;
-        let string_size = characer_count * 2; // 2 bytes per character
+        // 2 bytes per character
+        let string_size = characer_count
+            .checked_mul(2)
+            .ok_or(ErrorKind::UnexpectedEof)?;
         let data = reader.read(string_size)?;
         let data = data.as_ref().utf16_to_string()?;
         Ok(Self {
@@ -169,8 +172,8 @@ pub(crate) type FileDataStoreListReferenceFND = PointerToListFND;
 
 /// See [\[MS-ONESTORE\] 2.6.13](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-onestore/8806fd18-6735-4874-b111-227b83eaac26)
 #[derive(Debug, Parse, Clone)]
-#[validate(guid_header == Guid::from_str("{BDE316E7-2665-4511-A4C4-8D4D0B7A9EAC}").unwrap())]
-#[validate(guid_footer == Guid::from_str("{71FBA722-0F79-4A0B-BB13-899256426B24}").unwrap())]
+#[validate(guid_header == guid!("{BDE316E7-2665-4511-A4C4-8D4D0B7A9EAC}"))]
+#[validate(guid_footer == guid!("{71FBA722-0F79-4A0B-BB13-899256426B24}"))]
 #[allow(unused)]
 pub(crate) struct FileDataStoreObject {
     guid_header: Guid,
@@ -178,7 +181,9 @@ pub(crate) struct FileDataStoreObject {
     cb_length: u64,
     _unused: u32,
     _reserved: u64,
-    #[parse_additional_args(cb_length as usize)]
+    // A length beyond `usize` can't fit in the remaining data either; the
+    // saturated value fails the reader's bounds check.
+    #[parse_additional_args(usize::try_from(cb_length).unwrap_or(usize::MAX))]
     #[pad_to_alignment(8)]
     pub(crate) file_data: FileData,
     guid_footer: Guid,
@@ -243,8 +248,8 @@ impl AttachmentInfo {
         F: FnOnce(&str) -> Result<FileBlob>,
     {
         // See https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-onestore/da2bbc7d-0529-4bf4-a843-6f3f55c87e8f
-        if self.data_ref.starts_with("<ifndf>") {
-            file_blob_by_id(&self.data_ref["<ifndf>".len()..])
+        if let Some(file_data_id) = self.data_ref.strip_prefix("<ifndf>") {
+            file_blob_by_id(file_data_id)
         } else if self.data_ref.starts_with("<file>") {
             // An external file reference
             // TODO: Find a test .one file that uses this and implement it.

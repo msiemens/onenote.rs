@@ -222,7 +222,8 @@ fn collect_words(
     }
 
     for child_id in recognized_text_node::parse_children(object)? {
-        collect_words(child_id, space, ctx, visited, out, depth + 1)?;
+        // `depth` is at most MAX_RECOGNITION_DEPTH here, so this never saturates.
+        collect_words(child_id, space, ctx, visited, out, depth.saturating_add(1))?;
     }
 
     Ok(())

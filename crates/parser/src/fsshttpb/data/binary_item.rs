@@ -1,5 +1,5 @@
 use crate::Reader;
-use crate::errors::Result;
+use crate::errors::{ErrorKind, Result};
 use crate::fsshttpb::data::compact_u64::CompactU64;
 
 /// A byte array with the length determined by a `CompactU64`.
@@ -12,7 +12,9 @@ pub(crate) struct BinaryItem(Vec<u8>);
 impl BinaryItem {
     pub(crate) fn parse(reader: Reader) -> Result<BinaryItem> {
         let size = CompactU64::parse(reader)?.value();
-        let data = reader.read(size as usize)?.to_vec();
+        // A size beyond `usize` can't fit in the remaining data either.
+        let size = usize::try_from(size).map_err(|_| ErrorKind::UnexpectedEof)?;
+        let data = reader.read(size)?.to_vec();
 
         Ok(BinaryItem(data))
     }

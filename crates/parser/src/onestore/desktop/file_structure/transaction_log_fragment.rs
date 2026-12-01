@@ -14,7 +14,12 @@ pub(crate) struct TransactionLogFragment {
 
 impl ParseWithCount for TransactionLogFragment {
     fn parse(reader: Reader, size: usize) -> Result<Self> {
-        let size_table_count = (size - 12) / 8;
+        // The next fragment reference takes up the last 12 bytes.
+        let size_table_count = size.checked_sub(12).ok_or_else(|| {
+            onestore_parse_error!(
+                "TransactionLogFragment is too small: {size} bytes, need at least 12"
+            )
+        })? / 8;
         let mut size_table = Vec::new();
         let mut last_was_sentinel = false;
         for _i in 0..size_table_count {
@@ -35,7 +40,7 @@ impl ParseWithCount for TransactionLogFragment {
                     format!(
                         "The size_table must end in a sentinel entry. Total entries: {}. Last entry: {:?}",
                         size_table_count,
-                        size_table[size_table_count - 1]
+                        size_table.last()
                     ).into()
                 ).into()
             );
@@ -59,5 +64,37 @@ pub(crate) struct TransactionEntry {
 impl TransactionEntry {
     pub(crate) fn is_sentinel(&self) -> bool {
         self.src_id == 0x00000001
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransactionLogFragment;
+    use crate::onestore::desktop::parse::ParseWithCount;
+    use crate::reader::Reader;
+
+    #[test]
+    fn test_fragment_smaller_than_next_fragment_reference_is_rejected() {
+        let mut reader = Reader::new(&[0; 16]);
+        let error = TransactionLogFragment::parse(&mut reader, 11)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("TransactionLogFragment is too small"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn test_fragment_with_sentinel_parses() {
+        let mut data = Vec::new();
+        // A sentinel entry, then a nil next fragment reference.
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+
+        let fragment = TransactionLogFragment::parse(&mut Reader::new(&data), data.len()).unwrap();
+        assert!(fragment.size_table.is_empty());
     }
 }

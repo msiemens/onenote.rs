@@ -1,4 +1,4 @@
-use super::super::common::FileChunkReference;
+use super::super::common::{FileChunkReference, saturating_usize};
 use crate::Reader;
 use crate::errors::{ErrorKind, Result};
 
@@ -91,10 +91,10 @@ impl FileChunkReference for FileNodeChunkReference {
     }
 
     fn data_location(&self) -> usize {
-        self.stp_value as usize
+        saturating_usize(self.stp_value)
     }
 
     fn data_size(&self) -> usize {
-        self.cb_value as usize
+        saturating_usize(self.cb_value)
     }
 }

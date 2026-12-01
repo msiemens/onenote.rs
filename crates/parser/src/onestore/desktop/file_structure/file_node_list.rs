@@ -71,7 +71,9 @@ impl FileNodeListBuilder {
             )
             .into());
         }
-        self.next_fragment_id = fragment_sequence + 1;
+        self.next_fragment_id = fragment_sequence
+            .checked_add(1)
+            .ok_or_else(|| onestore_parse_error!("Too many file node list fragments"))?;
 
         for item in fragment
             .file_nodes
@@ -99,12 +101,10 @@ impl<'a> FileNodeDataIterator<'a> {
     }
 
     pub(crate) fn peek(&self) -> Option<&'a FileNodeData> {
-        let index = self.index;
-        if index >= self.data.file_node_sequence.len() {
-            None
-        } else {
-            Some(&self.data.file_node_sequence[index].fnd)
-        }
+        self.data
+            .file_node_sequence
+            .get(self.index)
+            .map(|node| &node.fnd)
     }
 
     pub(crate) fn get_index(&self) -> usize {
@@ -117,12 +117,10 @@ impl<'a> Iterator for FileNodeDataIterator<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let target_index = self.index;
-        self.index += 1;
-        if target_index >= self.data.file_node_sequence.len() {
-            return None;
-        }
-
-        let result = &self.data.file_node_sequence[target_index];
-        Some(&result.fnd)
+        self.index = self.index.saturating_add(1);
+        self.data
+            .file_node_sequence
+            .get(target_index)
+            .map(|node| &node.fnd)
     }
 }

@@ -7,6 +7,11 @@
 
 use crate::errors::{ErrorKind, Result};
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "`value >> 1` is at most i64::MAX, so `shifted` is non-negative and its \
+              negation can't overflow"
+)]
 pub(crate) fn decode_signed(input: &[u8]) -> Result<Vec<i64>> {
     let values = decode(input)?;
     Ok(values
@@ -37,14 +42,14 @@ fn decode(input: &[u8]) -> Result<Vec<u64>> {
     // Decode the remaining data
     let mut index = offset;
     for _ in 0..length {
-        if index >= input.len() {
+        let Some(rest) = input.get(index..).filter(|rest| !rest.is_empty()) else {
             return Err(ErrorKind::MalformedOneNoteFileData(
                 "multi-byte decode length exceeds input".into(),
             )
             .into());
-        }
+        };
 
-        let (value, offset) = decode_uint(&input[index..])?;
+        let (value, offset) = decode_uint(rest)?;
         index = index.checked_add(offset).ok_or_else(|| {
             ErrorKind::MalformedOneNoteFileData("multi-byte offset overflow".into())
         })?;
@@ -57,7 +62,7 @@ fn decode(input: &[u8]) -> Result<Vec<u64>> {
 
 fn decode_uint(data: &[u8]) -> Result<(u64, usize)> {
     let mut value: u64 = 0;
-    let mut count = 0;
+    let mut count: usize = 0;
 
     for byte in data {
         if count == 10 {
@@ -66,18 +71,18 @@ fn decode_uint(data: &[u8]) -> Result<(u64, usize)> {
             )
             .into());
         }
-        let shift = count * 7;
-        if shift >= 64 {
+        let Some(shift) = count.checked_mul(7).filter(|&shift| shift < 64) else {
             return Err(ErrorKind::MalformedOneNoteFileData(
                 "multi-byte integer shift overflow".into(),
             )
             .into());
-        }
+        };
 
         let flag = byte & 0x80 == 0x80;
         value |= (*byte as u64 & 0x7F) << shift;
 
-        count += 1;
+        // `count` is below 10 here, so this never saturates.
+        count = count.saturating_add(1);
 
         if !flag {
             break;

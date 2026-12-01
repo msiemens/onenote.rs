@@ -46,13 +46,14 @@ impl Color {
             None => return Ok(None),
         };
 
-        let bytes = value.to_le_bytes();
+        let [r, g, b, transparency] = value.to_le_bytes();
 
         Ok(Some(Color {
-            alpha: 255 - bytes[3],
-            r: bytes[0],
-            g: bytes[1],
-            b: bytes[2],
+            // `!x` is `255 - x` for a `u8`.
+            alpha: !transparency,
+            r,
+            g,
+            b,
         }))
     }
 }

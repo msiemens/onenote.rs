@@ -126,7 +126,16 @@ fn parse_toc_entry(
         let children = toc
             .children
             .into_iter()
-            .map(|content_id| parse_toc_entry(content_id, space, depth + 1, remaining_entries))
+            // `depth` is at most MAX_TOC_NESTING_DEPTH here (checked above),
+            // so this never saturates.
+            .map(|content_id| {
+                parse_toc_entry(
+                    content_id,
+                    space,
+                    depth.saturating_add(1),
+                    remaining_entries,
+                )
+            })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flat_map(|entry| entry.entries)

@@ -52,6 +52,10 @@ impl ObjectSpaceReference {
         Ok(offset)
     }
 
+    /// Count the object space references held by `props`.
+    ///
+    /// The counts come from the file, so the sum saturates instead of
+    /// overflowing. A saturated offset then simply finds no references.
     pub(crate) fn count_references<'a>(props: impl Iterator<Item = &'a PropertyValue>) -> usize {
         props
             .map(|v| match v {
@@ -60,10 +64,10 @@ impl ObjectSpaceReference {
                 PropertyValue::PropertyValues(_, sets) => sets
                     .iter()
                     .map(|set| Self::count_references(set.values()))
-                    .sum(),
+                    .fold(0, usize::saturating_add),
                 _ => 0,
             })
-            .sum()
+            .fold(0, usize::saturating_add)
     }
 
     fn resolve_id(index: usize, id: &CompactId, object: &Object) -> Result<CellId> {

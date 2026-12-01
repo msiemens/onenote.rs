@@ -29,6 +29,11 @@ impl Time {
 }
 
 impl From<Time> for time::UtcDateTime {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "u32::MAX seconds after 1980 is in the year 2116, well within the \
+                  range of `UtcDateTime` (up to year 9999)"
+    )]
     fn from(value: Time) -> Self {
         utc_datetime!(1980-01-01 0:00) + Duration::seconds(value.0 as i64)
     }

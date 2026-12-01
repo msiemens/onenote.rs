@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix panics on crafted sections with an empty number list format, with more
   text run styles than text runs in a page title, or with a broken hyperlink
   after another hyperlink in a page title.
+- Return errors instead of overflowing on malformed fragment sizes, file chunk
+  references, file data ranges and short reads from a `FileSource`.
 
 ## [2.1.0] - 2026-10-19
 

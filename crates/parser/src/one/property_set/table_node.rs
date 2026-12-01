@@ -50,7 +50,8 @@ pub(crate) fn parse(object: &Object) -> Result<Data> {
                 .skip(1)
                 .collect::<Vec<_>>()
                 .chunks_exact(4)
-                .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+                .filter_map(|v| v.first_chunk::<4>().copied())
+                .map(f32::from_le_bytes)
                 .collect()
         })
         .unwrap_or_default();

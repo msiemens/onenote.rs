@@ -65,7 +65,7 @@ impl OneStore for RevisionStore {
         // the space's ID.
         let result = self
             .root_file_node_list
-            .object_spaces
+            .object_spaces()
             .iter()
             .find(|space| space.id == id.0);
         result.map(|space| space as &dyn crate::onestore::ObjectSpace)

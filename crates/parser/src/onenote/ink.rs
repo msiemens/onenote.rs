@@ -332,7 +332,8 @@ fn parse_ink_group(
     let mut bbox = None;
 
     for child_id in children {
-        let child = parse_ink_rec(child_id, space, ctx, depth + 1)?;
+        // `depth` is at most MAX_INK_NESTING_DEPTH here, so this never saturates.
+        let child = parse_ink_rec(child_id, space, ctx, depth.saturating_add(1))?;
         if let Some(child_bbox) = &child.bounding_box {
             bbox = Some(child_bbox.union(bbox));
         }
@@ -434,14 +435,21 @@ fn parse_ink_path(
             ErrorKind::MalformedOneNoteData("ink stroke properties has no y dimension".into())
         })?;
 
-    // Find dimensions data
-    let dimension_offset = data.len() / props.dimensions.len();
+    // Find dimensions data. The path stores all values of one dimension
+    // after another, in the order of `props.dimensions`.
+    let dimension_offset = data
+        .len()
+        .checked_div(props.dimensions.len())
+        .unwrap_or_default();
+    let dimension_values = |index: usize| {
+        index
+            .checked_mul(dimension_offset)
+            .and_then(|start| data.get(start..start.checked_add(dimension_offset)?))
+            .ok_or_else(|| ErrorKind::MalformedOneNoteData("ink stroke path is too short".into()))
+    };
 
-    let start_x = dimension_offset * idx_x;
-    let start_y = dimension_offset * idx_y;
-
-    let x = &data[start_x..start_x + dimension_offset];
-    let y = &data[start_y..start_y + dimension_offset];
+    let x = dimension_values(idx_x)?;
+    let y = dimension_values(idx_y)?;
 
     let scale_x = scale_x.unwrap_or(1.0);
     let scale_y = scale_y.unwrap_or(1.0);

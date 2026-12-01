@@ -143,6 +143,29 @@
 
 #![warn(missing_docs)]
 #![deny(unused_must_use)]
+// Malformed input must surface as an error or a warning, never as a panic.
+// These lints flag operations that can panic at runtime (`print!` and `dbg!`
+// panic when writing to stdout/stderr fails; `panic_in_result_fn` catches
+// `assert!`). Test code is exempt; a site that provably can't panic carries an
+// `allow` with the reason.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::dbg_macro,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::panic_in_result_fn,
+        clippy::print_stderr,
+        clippy::print_stdout,
+        clippy::string_slice,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
+    )
+)]
 #![cfg_attr(feature = "backtrace", feature(error_generic_member_access))]
 
 #[macro_use]

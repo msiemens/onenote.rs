@@ -63,7 +63,8 @@ pub(crate) fn parse_stroke_reference_indices(object: &Object) -> Result<Vec<u32>
 
     Ok(data
         .chunks_exact(20)
-        .map(|record| u32::from_le_bytes([record[16], record[17], record[18], record[19]]))
+        .filter_map(|record| record.last_chunk::<4>().copied())
+        .map(u32::from_le_bytes)
         .collect())
 }
 
@@ -87,7 +88,8 @@ pub(crate) fn parse_word(object: &Object) -> Result<Word> {
 /// candidates are dropped.
 fn decode_alternatives(data: &[u8]) -> Vec<String> {
     data.chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .filter_map(|c| c.first_chunk::<2>().copied())
+        .map(u16::from_le_bytes)
         .collect::<Vec<_>>()
         .split(|&unit| unit == 0)
         .filter(|chunk| !chunk.is_empty())

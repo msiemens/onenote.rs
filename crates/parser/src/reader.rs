@@ -56,15 +56,25 @@ impl Reader {
     }
 
     /// Bytes remaining between the cursor and the end of this reader's view.
+    ///
+    /// Saturates at `usize::MAX` on targets where `usize` is narrower than
+    /// the remaining byte count.
     pub(crate) fn remaining(&self) -> usize {
-        self.end.saturating_sub(self.position) as usize
+        usize::try_from(self.end.saturating_sub(self.position)).unwrap_or(usize::MAX)
+    }
+
+    /// The position after consuming `count` bytes, or `UnexpectedEof` if
+    /// fewer than `count` bytes remain in this reader's view.
+    fn position_after(&self, count: usize) -> Result<u64> {
+        u64::try_from(count)
+            .ok()
+            .and_then(|count| self.position.checked_add(count))
+            .filter(|&new_position| new_position <= self.end)
+            .ok_or_else(|| ErrorKind::UnexpectedEof.into())
     }
 
     pub(crate) fn advance(&mut self, count: usize) -> Result<()> {
-        if self.remaining() < count {
-            return Err(ErrorKind::UnexpectedEof.into());
-        }
-        self.position += count as u64;
+        self.position = self.position_after(count)?;
         Ok(())
     }
 
@@ -73,11 +83,9 @@ impl Reader {
     /// Refcount-shared view of the source when the backing is in-memory;
     /// a fresh allocation otherwise.
     pub(crate) fn read(&mut self, count: usize) -> Result<Bytes> {
-        if self.remaining() < count {
-            return Err(ErrorKind::UnexpectedEof.into());
-        }
+        let new_position = self.position_after(count)?;
         let bytes = self.fetch(self.position, count)?;
-        self.position += count as u64;
+        self.position = new_position;
         Ok(bytes)
     }
 
@@ -86,23 +94,42 @@ impl Reader {
     /// Refcount-shared view of the source when the backing is in-memory; a
     /// single `read_at` call against a lazy backing.
     pub(crate) fn peek_bytes(&self, count: usize) -> Result<Bytes> {
-        if self.remaining() < count {
-            return Err(ErrorKind::UnexpectedEof.into());
-        }
+        self.position_after(count)?;
         self.fetch(self.position, count)
     }
 
+    /// Fetch exactly `len` bytes at `offset`.
+    ///
+    /// Fails with `UnexpectedEof` if the backing returns fewer bytes (or a
+    /// shorter cached buffer) than requested, so callers can rely on the
+    /// returned length.
     fn fetch(&self, offset: u64, len: usize) -> Result<Bytes> {
         if let Some(buf) = &self.cached {
-            let start = offset as usize;
-            return Ok(buf.slice(start..start + len));
+            let range = usize::try_from(offset)
+                .ok()
+                .and_then(|start| Some(start..start.checked_add(len)?))
+                .filter(|range| range.end <= buf.len())
+                .ok_or(ErrorKind::UnexpectedEof)?;
+            return Ok(buf.slice(range));
         }
-        Ok(self.source.read_at(offset, len)?)
+        let bytes = self.source.read_at(offset, len)?;
+        if bytes.len() != len {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        Ok(bytes)
+    }
+
+    /// Read a single byte without advancing the cursor.
+    pub(crate) fn peek_u8(&self) -> Result<u8> {
+        match self.peek_bytes(1)?[..] {
+            [b] => Ok(b),
+            _ => Err(ErrorKind::UnexpectedEof.into()),
+        }
     }
 
     pub(crate) fn get_u8(&mut self) -> Result<u8> {
-        let b = self.read_array::<1>()?;
-        Ok(b[0])
+        let [b] = self.read_array::<1>()?;
+        Ok(b)
     }
 
     pub(crate) fn get_u16(&mut self) -> Result<u16> {
@@ -125,19 +152,19 @@ impl Reader {
         Ok(f32::from_le_bytes(self.read_array::<4>()?))
     }
 
-    fn read_array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        if self.remaining() < N {
-            return Err(ErrorKind::UnexpectedEof.into());
-        }
-        let mut out = [0u8; N];
-        if let Some(buf) = &self.cached {
-            let start = self.position as usize;
-            out.copy_from_slice(&buf[start..start + N]);
+    /// Read exactly `N` bytes into an array, advancing the cursor.
+    pub(crate) fn read_array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let new_position = self.position_after(N)?;
+        let out = if let Some(buf) = &self.cached {
+            usize::try_from(self.position)
+                .ok()
+                .and_then(|start| buf.get(start..)?.first_chunk::<N>().copied())
+                .ok_or(ErrorKind::UnexpectedEof)?
         } else {
             let bytes = self.source.read_at(self.position, N)?;
-            out.copy_from_slice(&bytes);
-        }
-        self.position += N as u64;
+            <[u8; N]>::try_from(bytes.as_ref()).map_err(|_| ErrorKind::UnexpectedEof)?
+        };
+        self.position = new_position;
         Ok(out)
     }
 

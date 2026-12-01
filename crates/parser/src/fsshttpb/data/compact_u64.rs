@@ -21,7 +21,7 @@ impl CompactU64 {
     }
 
     pub(crate) fn parse(reader: Reader) -> Result<CompactU64> {
-        let first_byte = reader.peek_bytes(1)?[0];
+        let first_byte = reader.peek_u8()?;
 
         if first_byte == 0 {
             reader.advance(1)?;
@@ -38,53 +38,23 @@ impl CompactU64 {
         }
 
         if first_byte & 4 != 0 {
-            let bytes = reader.peek_bytes(3)?;
-            let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
-
-            reader.advance(3)?;
-
-            return Ok(CompactU64((value >> 3) as u64));
+            return Ok(CompactU64(read_le_u64::<3>(reader)? >> 3));
         }
 
         if first_byte & 8 != 0 {
-            let bytes = reader.peek_bytes(4)?;
-            let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-
-            reader.advance(4)?;
-
-            return Ok(CompactU64((value >> 4) as u64));
+            return Ok(CompactU64(read_le_u64::<4>(reader)? >> 4));
         }
 
         if first_byte & 16 != 0 {
-            let bytes = reader.peek_bytes(5)?;
-            let value =
-                u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], 0, 0, 0]);
-
-            reader.advance(5)?;
-
-            return Ok(CompactU64(value >> 5));
+            return Ok(CompactU64(read_le_u64::<5>(reader)? >> 5));
         }
 
         if first_byte & 32 != 0 {
-            let bytes = reader.peek_bytes(6)?;
-            let value = u64::from_le_bytes([
-                first_byte, bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0, 0,
-            ]);
-
-            reader.advance(6)?;
-
-            return Ok(CompactU64(value >> 6));
+            return Ok(CompactU64(read_le_u64::<6>(reader)? >> 6));
         }
 
         if first_byte & 64 != 0 {
-            let bytes = reader.peek_bytes(7)?;
-            let value = u64::from_le_bytes([
-                first_byte, bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], 0,
-            ]);
-
-            reader.advance(7)?;
-
-            return Ok(CompactU64(value >> 7));
+            return Ok(CompactU64(read_le_u64::<7>(reader)? >> 7));
         }
 
         if first_byte & 128 != 0 {
@@ -98,6 +68,15 @@ impl CompactU64 {
         )
         .into())
     }
+}
+
+/// Read `N` (at most 8) little-endian bytes as the low bytes of a `u64`.
+fn read_le_u64<const N: usize>(reader: Reader) -> Result<u64> {
+    let bytes = reader.read_array::<N>()?;
+    Ok(bytes
+        .iter()
+        .rev()
+        .fold(0u64, |value, &byte| (value << 8) | u64::from(byte)))
 }
 
 #[cfg(test)]

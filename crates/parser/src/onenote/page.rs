@@ -334,17 +334,14 @@ fn visible_text(rt: &RichText) -> String {
         }
         // A malformed paragraph can have more styles than text runs; the
         // extra styles cover no text.
-        let Some(&start) = bounds.get(i) else {
+        let mut run_bounds = bounds.iter().skip(i).copied();
+        let Some(start) = run_bounds.next() else {
             break;
         };
         let start = start.min(utf16.len());
-        let end = bounds
-            .get(i + 1)
-            .copied()
-            .unwrap_or(utf16.len())
-            .min(utf16.len());
-        if start < end {
-            out.extend_from_slice(&utf16[start..end]);
+        let end = run_bounds.next().unwrap_or(utf16.len()).min(utf16.len());
+        if let Some(run) = utf16.get(start..end) {
+            out.extend_from_slice(run);
         }
     }
 
@@ -357,18 +354,13 @@ fn remove_hyperlink(title: &str) -> String {
     let mut clean_title = title.to_string();
 
     // Find the first hyperlink mark
-    while let Some(marker_start) = clean_title.find(HYPERLINK_MARKER) {
-        let hyperlink_part = &clean_title[marker_start + HYPERLINK_MARKER.len()..];
-
+    while let Some((before_hyperlink, hyperlink_part)) = clean_title.split_once(HYPERLINK_MARKER) {
         // Find the closing double quote of the hyperlink
-        if let Some(quote_end) = hyperlink_part.find('"') {
-            let before_hyperlink = &clean_title[..marker_start];
-            let after_hyperlink = &hyperlink_part[quote_end + 1..];
-            clean_title = format!("{}{}", before_hyperlink, after_hyperlink);
-        } else {
+        clean_title = match hyperlink_part.split_once('"') {
+            Some((_, after_hyperlink)) => format!("{}{}", before_hyperlink, after_hyperlink),
             // Sometimes links are broken, in these cases we only consider what is before the mark
-            clean_title.truncate(marker_start);
-        }
+            None => before_hyperlink.to_string(),
+        };
     }
 
     clean_title

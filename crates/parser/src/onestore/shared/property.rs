@@ -155,7 +155,12 @@ impl PropertyValue {
             0xD => PropertyValue::ContextIds(reader.get_u32()?),
 
             0x10 => PropertyValue::parse_property_values(reader, depth)?,
-            0x11 => PropertyValue::PropertySet(PropertySet::parse_nested(reader, depth + 1)?),
+            // `PropertySet::parse_nested` rejects depths past
+            // MAX_PROPERTY_SET_NESTING_DEPTH, so this never saturates.
+            0x11 => PropertyValue::PropertySet(PropertySet::parse_nested(
+                reader,
+                depth.saturating_add(1),
+            )?),
 
             v => {
                 return Err(ErrorKind::MalformedOneStoreData(
@@ -189,7 +194,9 @@ impl PropertyValue {
         // count.
         let mut values = Vec::new();
         for _ in 0..size {
-            values.push(PropertySet::parse_nested(reader, depth + 1)?);
+            // `PropertySet::parse_nested` rejects depths past
+            // MAX_PROPERTY_SET_NESTING_DEPTH, so this never saturates.
+            values.push(PropertySet::parse_nested(reader, depth.saturating_add(1))?);
         }
 
         Ok(PropertyValue::PropertyValues(id, values))

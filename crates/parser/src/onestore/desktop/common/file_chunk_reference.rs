@@ -19,7 +19,11 @@ pub(crate) trait FileChunkReference {
             .into());
         }
 
-        original_reader.slice(self.data_location()..self.data_location() + self.data_size())
+        let start = self.data_location();
+        let end = start.checked_add(self.data_size()).ok_or_else(|| {
+            ErrorKind::MalformedOneStoreData("file chunk reference end overflows".into())
+        })?;
+        original_reader.slice(start..end)
     }
 }
 
@@ -67,12 +71,19 @@ impl FileChunkReference for FileChunkReference64x32 {
     }
 
     fn data_location(&self) -> usize {
-        self.stp as usize
+        saturating_usize(self.stp)
     }
 
     fn data_size(&self) -> usize {
         self.cb as usize
     }
+}
+
+/// Convert a file offset or size to `usize`, saturating on targets where
+/// `usize` is narrower than 64 bits. A saturated value then fails the bounds
+/// checks of the reader instead of silently wrapping to a smaller value.
+pub(crate) fn saturating_usize(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 /// See [\[MS-ONESTORE\] 2.2.4.4]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-onestore/e2815e73-bd04-42fc-838e-6e86ab192e54
@@ -92,11 +103,11 @@ impl FileChunkReference for FileChunkReference64 {
     }
 
     fn data_location(&self) -> usize {
-        self.stp as usize
+        saturating_usize(self.stp)
     }
 
     fn data_size(&self) -> usize {
-        self.cb as usize
+        saturating_usize(self.cb)
     }
 }
 

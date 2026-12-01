@@ -24,6 +24,7 @@ use bytes::Bytes;
 #[cfg(feature = "native-fs")]
 use std::fs::File;
 use std::io::Error;
+use std::sync::PoisonError;
 
 /// A [`FileSource`] backed by an in-memory [`Bytes`] buffer.
 ///
@@ -48,10 +49,10 @@ impl FileSource for BytesSource {
     }
 
     fn read_at(&self, offset: u64, len: usize) -> Result<Bytes, Error> {
-        let start = offset as usize;
-        let end = start
-            .checked_add(len)
-            .filter(|&e| e <= self.bytes.len())
+        let (start, end) = usize::try_from(offset)
+            .ok()
+            .and_then(|start| Some((start, start.checked_add(len)?)))
+            .filter(|&(_, e)| e <= self.bytes.len())
             .ok_or_else(|| {
                 Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -87,6 +88,14 @@ const PAGE_SIZE: u64 = 4096;
 /// workloads continue to benefit (marginally) up to 1024. 1024 pages ×
 /// 4 KiB = 4 MiB of resident cache per source.
 const CACHE_PAGES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(1024).unwrap();
+
+/// Clears the in-page bits of an offset. `PAGE_SIZE` is a power of two.
+const PAGE_MASK: u64 = !(PAGE_SIZE - 1);
+
+/// The start offset of the page containing `offset`.
+fn page_start_of(offset: u64) -> u64 {
+    offset & PAGE_MASK
+}
 
 /// A [`FileSource`] backed by an open [`std::fs::File`] handle.
 ///
@@ -151,28 +160,47 @@ impl<S: FileSource> CachedFileSource<S> {
     /// Fetch a single page (≤ [`PAGE_SIZE`] bytes near EOF), preferring
     /// the last-access cache, then the LRU, then the inner source.
     fn page(&self, page_start: u64) -> Result<Bytes, Error> {
+        // A poisoned lock means an earlier caller panicked while holding it.
+        // Both caches only ever hold complete `(page_start, bytes)` entries
+        // that were inserted in a single call, so their contents stay valid
+        // and the guard can be recovered.
+
         // Fast path: same page as the previous call.
-        if let Some((p, b)) = &*self.last.lock().unwrap() {
+        if let Some((p, b)) = &*self.last.lock().unwrap_or_else(PoisonError::into_inner) {
             if *p == page_start {
                 return Ok(b.clone());
             }
         }
 
         let page = {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(page) = cache.get(&page_start) {
                 page.clone()
             } else {
-                let len = (self.inner.byte_length() - page_start).min(PAGE_SIZE) as usize;
+                let len = self
+                    .inner
+                    .byte_length()
+                    .saturating_sub(page_start)
+                    .min(PAGE_SIZE);
+                // `len` is at most `PAGE_SIZE`, which fits in `usize`.
+                let len = usize::try_from(len).map_err(|_| out_of_bounds())?;
                 let p = self.inner.read_at(page_start, len)?;
                 cache.put(page_start, p.clone());
                 p
             }
         };
 
-        *self.last.lock().unwrap() = Some((page_start, page.clone()));
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((page_start, page.clone()));
         Ok(page)
     }
+}
+
+fn out_of_bounds() -> Error {
+    Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "CachedFileSource::read_at out of bounds",
+    )
 }
 
 impl<S: FileSource> FileSource for CachedFileSource<S> {
@@ -184,29 +212,48 @@ impl<S: FileSource> FileSource for CachedFileSource<S> {
         if len == 0 {
             return Ok(Bytes::new());
         }
-        let end = offset + len as u64;
-        let first_page = (offset / PAGE_SIZE) * PAGE_SIZE;
-        let last_page = ((end - 1) / PAGE_SIZE) * PAGE_SIZE;
+        let end = u64::try_from(len)
+            .ok()
+            .and_then(|len| offset.checked_add(len))
+            .ok_or_else(out_of_bounds)?;
+        let first_page = page_start_of(offset);
+        let last_page = page_start_of(end.saturating_sub(1));
 
         if first_page == last_page {
             // Fast path: read fits within a single cached page.
             let page = self.page(first_page)?;
-            let inner = (offset - first_page) as usize;
-            return Ok(page.slice(inner..inner + len));
+            let inner =
+                usize::try_from(offset.saturating_sub(first_page)).map_err(|_| out_of_bounds())?;
+            return inner
+                .checked_add(len)
+                .filter(|&inner_end| inner_end <= page.len())
+                .map(|inner_end| page.slice(inner..inner_end))
+                .ok_or_else(out_of_bounds);
         }
 
         // Slow path: stitch across pages into a fresh buffer.
-        let mut buf = vec![0u8; len];
-        let mut written = 0;
+        let mut buf = Vec::with_capacity(len);
         let mut page_start = first_page;
         while page_start <= last_page {
             let page = self.page(page_start)?;
-            let copy_start = offset.max(page_start) - page_start;
-            let copy_end = end.min(page_start + page.len() as u64) - page_start;
-            let chunk = &page[copy_start as usize..copy_end as usize];
-            buf[written..written + chunk.len()].copy_from_slice(chunk);
-            written += chunk.len();
-            page_start += PAGE_SIZE;
+            let copy_start = offset.max(page_start).saturating_sub(page_start);
+            let copy_end = end
+                .min(page_start.saturating_add(page.len() as u64))
+                .saturating_sub(page_start);
+            let chunk = usize::try_from(copy_start)
+                .ok()
+                .zip(usize::try_from(copy_end).ok())
+                .and_then(|(start, end)| page.get(start..end))
+                .ok_or_else(out_of_bounds)?;
+            buf.extend_from_slice(chunk);
+            let Some(next_page) = page_start.checked_add(PAGE_SIZE) else {
+                break;
+            };
+            page_start = next_page;
+        }
+        if buf.len() != len {
+            // The inner source returned short pages.
+            return Err(out_of_bounds());
         }
         Ok(Bytes::from(buf))
     }
@@ -228,16 +275,22 @@ fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> Result<(), Error> 
 #[cfg(all(feature = "native-fs", windows))]
 fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> Result<(), Error> {
     use std::os::windows::fs::FileExt;
-    let mut total = 0;
-    while total < buf.len() {
-        let n = file.seek_read(&mut buf[total..], offset + total as u64)?;
+    let eof = || {
+        Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "FileBackedSource::read_at hit end of file before satisfying request",
+        )
+    };
+    let mut rest = buf;
+    let mut position = offset;
+    while !rest.is_empty() {
+        let n = file.seek_read(rest, position)?;
         if n == 0 {
-            return Err(Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "FileBackedSource::read_at hit end of file before satisfying request",
-            ));
+            return Err(eof());
         }
-        total += n;
+        // `seek_read` returns at most `rest.len()` bytes.
+        rest = std::mem::take(&mut rest).get_mut(n..).ok_or_else(eof)?;
+        position = position.checked_add(n as u64).ok_or_else(eof)?;
     }
     Ok(())
 }
