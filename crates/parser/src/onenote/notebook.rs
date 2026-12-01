@@ -55,7 +55,8 @@ pub(crate) fn parse_toc(
         .content_root()
         .ok_or_else(|| ErrorKind::MalformedOneNoteData("notebook has no content root".into()))?;
 
-    let entry = parse_toc_entry(content_id, space)?;
+    let mut remaining_entries = MAX_TOC_ENTRIES;
+    let entry = parse_toc_entry(content_id, space, 0, &mut remaining_entries)?;
     let toc = ordered_toc_entries(entry.entries);
 
     Ok((toc, entry.color))
@@ -75,7 +76,37 @@ fn ordered_toc_entries(entries: Vec<(u32, String)>) -> Vec<String> {
     latest.into_iter().map(|(_, (_, name))| name).collect()
 }
 
-fn parse_toc_entry(content_id: ExGuid, space: &(impl ObjectSpace + ?Sized)) -> Result<TocEntry> {
+/// Maximum nesting depth of table-of-contents entries.
+///
+/// Real tables of contents nest only a few levels deep. The limit stops
+/// entries that (indirectly) contain themselves from exhausting the stack.
+const MAX_TOC_NESTING_DEPTH: u32 = 16;
+
+/// Maximum number of table-of-contents entries visited while parsing a
+/// notebook.
+///
+/// Entries may be shared by several parents, for example by older ordering
+/// snapshots. The limit keeps a crafted file whose entries reference the same
+/// children many times from expanding them exponentially.
+const MAX_TOC_ENTRIES: usize = 100_000;
+
+fn parse_toc_entry(
+    content_id: ExGuid,
+    space: &(impl ObjectSpace + ?Sized),
+    depth: u32,
+    remaining_entries: &mut usize,
+) -> Result<TocEntry> {
+    if depth > MAX_TOC_NESTING_DEPTH {
+        return Err(ErrorKind::MalformedOneNoteData(
+            "maximum table of contents nesting depth exceeded".into(),
+        )
+        .into());
+    }
+
+    *remaining_entries = remaining_entries.checked_sub(1).ok_or_else(|| {
+        ErrorKind::MalformedOneNoteData("table of contents has too many entries".into())
+    })?;
+
     let content = space.get_object(content_id).ok_or_else(|| {
         ErrorKind::MalformedOneNoteData("notebook content root is missing".into())
     })?;
@@ -95,7 +126,7 @@ fn parse_toc_entry(content_id: ExGuid, space: &(impl ObjectSpace + ?Sized)) -> R
         let children = toc
             .children
             .into_iter()
-            .map(|content_id| parse_toc_entry(content_id, space))
+            .map(|content_id| parse_toc_entry(content_id, space, depth + 1, remaining_entries))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flat_map(|entry| entry.entries)
@@ -110,7 +141,75 @@ fn parse_toc_entry(content_id: ExGuid, space: &(impl ObjectSpace + ?Sized)) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::ordered_toc_entries;
+    use super::{MAX_TOC_NESTING_DEPTH, ordered_toc_entries, parse_toc};
+    use crate::fsshttpb::data::exguid::ExGuid;
+    use crate::one::property::PropertyType;
+    use crate::one::property_set::PropertySetId;
+    use crate::onenote::test_support::{TestSpace, Value, item_id, object, u32_value};
+    use crate::onestore::Object;
+
+    fn folder(children: Vec<ExGuid>) -> Object {
+        object(
+            PropertySetId::TocContainer,
+            vec![(PropertyType::TocChildren, Value::Refs(children))],
+        )
+    }
+
+    fn section(name: &str) -> Object {
+        let mut filename: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut value = (filename.len() as u32).to_le_bytes().to_vec();
+        value.append(&mut filename);
+
+        object(
+            PropertySetId::TocContainer,
+            vec![
+                (PropertyType::FolderChildFilename, Value::Bytes(value)),
+                (PropertyType::NotebookElementOrderingId, u32_value(1)),
+            ],
+        )
+    }
+
+    #[test]
+    fn test_shared_toc_entries_are_accepted() {
+        let mut space = TestSpace::default();
+        let section = space.add(1, section("Notes.one"));
+        let root = space.add(2, folder(vec![section, section]));
+        space.set_content_root(root);
+
+        let (entries, _) = parse_toc(&space).unwrap();
+        assert_eq!(entries, ["Notes.one"]);
+    }
+
+    #[test]
+    fn test_cyclic_toc_entry_is_rejected() {
+        let mut space = TestSpace::default();
+        let root = space.add(1, folder(vec![item_id(1)]));
+        space.set_content_root(root);
+
+        let error = parse_toc(&space).unwrap_err().to_string();
+        assert!(
+            error.contains("maximum table of contents nesting depth exceeded"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn test_exponentially_shared_toc_entries_are_rejected() {
+        // Every level references the next one four times, so the leaf would
+        // be visited 4^MAX_TOC_NESTING_DEPTH times without the entry limit.
+        let mut space = TestSpace::default();
+        let mut child = space.add(0, section("Notes.one"));
+        for id in 1..=MAX_TOC_NESTING_DEPTH {
+            child = space.add(id, folder(vec![child; 4]));
+        }
+        space.set_content_root(child);
+
+        let error = parse_toc(&space).unwrap_err().to_string();
+        assert!(
+            error.contains("table of contents has too many entries"),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn later_toc_snapshot_entries_override_earlier_ordering() {

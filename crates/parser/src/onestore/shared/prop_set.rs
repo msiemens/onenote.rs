@@ -1,6 +1,6 @@
 use crate::Reader;
 use crate::debug::DebugOutput;
-use crate::errors::Result;
+use crate::errors::{ErrorKind, Result};
 use crate::onestore::shared::property::{PropertyId, PropertyValue};
 use crate::utils::Utf16ToString;
 use std::fmt;
@@ -50,8 +50,27 @@ fn format_property_value(value: &PropertyValue) -> String {
     format!("{:?}", value)
 }
 
+/// Maximum nesting depth of property sets within property values.
+///
+/// Real files nest property sets only a few levels deep. Each nesting level
+/// costs a few bytes of input, so without a limit a small crafted file could
+/// exhaust the stack.
+pub(crate) const MAX_PROPERTY_SET_NESTING_DEPTH: u32 = 32;
+
 impl PropertySet {
     pub(crate) fn parse(reader: Reader) -> Result<PropertySet> {
+        Self::parse_nested(reader, 0)
+    }
+
+    /// Parse a property set nested `depth` levels deep in other property sets.
+    pub(crate) fn parse_nested(reader: Reader, depth: u32) -> Result<PropertySet> {
+        if depth > MAX_PROPERTY_SET_NESTING_DEPTH {
+            return Err(ErrorKind::MalformedOneStoreData(
+                "maximum property set nesting depth exceeded".into(),
+            )
+            .into());
+        }
+
         let count = reader.get_u16()?;
 
         let property_ids: Vec<_> = (0..count)
@@ -60,7 +79,7 @@ impl PropertySet {
 
         let values = property_ids
             .into_iter()
-            .map(|id| Ok((id.id(), PropertyValue::parse(id, reader)?)))
+            .map(|id| Ok((id.id(), PropertyValue::parse_nested(id, reader, depth)?)))
             .collect::<Result<_>>()?;
 
         Ok(PropertySet { values })

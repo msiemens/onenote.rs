@@ -123,7 +123,17 @@ impl PropertyValue {
     //     }
     // }
 
+    #[cfg(test)]
     pub(crate) fn parse(property_id: PropertyId, reader: Reader) -> Result<PropertyValue> {
+        Self::parse_nested(property_id, reader, 0)
+    }
+
+    /// Parse a value of a property set nested `depth` levels deep.
+    pub(crate) fn parse_nested(
+        property_id: PropertyId,
+        reader: Reader,
+        depth: u32,
+    ) -> Result<PropertyValue> {
         let prop_type = property_id.prop_type();
 
         let value = match prop_type {
@@ -144,8 +154,8 @@ impl PropertyValue {
             0xC => PropertyValue::ContextId,
             0xD => PropertyValue::ContextIds(reader.get_u32()?),
 
-            0x10 => PropertyValue::parse_property_values(reader)?,
-            0x11 => PropertyValue::PropertySet(PropertySet::parse(reader)?),
+            0x10 => PropertyValue::parse_property_values(reader, depth)?,
+            0x11 => PropertyValue::PropertySet(PropertySet::parse_nested(reader, depth + 1)?),
 
             v => {
                 return Err(ErrorKind::MalformedOneStoreData(
@@ -165,7 +175,7 @@ impl PropertyValue {
         Ok(PropertyValue::Vec(data))
     }
 
-    fn parse_property_values(reader: Reader) -> Result<PropertyValue> {
+    fn parse_property_values(reader: Reader, depth: u32) -> Result<PropertyValue> {
         let size = reader.get_u32()?;
 
         // Parse property ID
@@ -179,7 +189,7 @@ impl PropertyValue {
         // count.
         let mut values = Vec::new();
         for _ in 0..size {
-            values.push(PropertySet::parse(reader)?);
+            values.push(PropertySet::parse_nested(reader, depth + 1)?);
         }
 
         Ok(PropertyValue::PropertyValues(id, values))
@@ -229,6 +239,7 @@ impl fmt::Debug for PropertyId {
 #[cfg(test)]
 mod test {
     use super::{PropertyId, PropertyValue};
+    use crate::onestore::shared::prop_set::{MAX_PROPERTY_SET_NESTING_DEPTH, PropertySet};
     use crate::reader::Reader;
 
     fn make_property_id(prop_type: u32, id: u32, bool_flag: bool) -> PropertyId {
@@ -395,5 +406,43 @@ mod test {
         let value =
             PropertyValue::parse(make_property_id(0x1F, 0x40, false), &mut Reader::new(&[]));
         assert!(value.is_err());
+    }
+
+    /// Encode a property set that contains a property set `depth` levels deep,
+    /// alternating between the two nesting property types (0x10 and 0x11).
+    fn nested_property_sets(depth: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for level in 0..depth {
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            if level % 2 == 0 {
+                bytes.extend_from_slice(&make_property_id(0x11, 0x40, false).value().to_le_bytes());
+            } else {
+                bytes.extend_from_slice(&make_property_id(0x10, 0x40, false).value().to_le_bytes());
+                // One nested property set, whose elements all share one property ID.
+                bytes.extend_from_slice(&1u32.to_le_bytes());
+                bytes.extend_from_slice(&make_property_id(0x5, 0x41, false).value().to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+
+        bytes
+    }
+
+    #[test]
+    fn test_property_set_nesting_up_to_the_depth_limit_is_accepted() {
+        let bytes = nested_property_sets(MAX_PROPERTY_SET_NESTING_DEPTH);
+        PropertySet::parse(&mut Reader::new(&bytes)).unwrap();
+    }
+
+    #[test]
+    fn test_property_set_nesting_beyond_the_depth_limit_is_rejected() {
+        let bytes = nested_property_sets(MAX_PROPERTY_SET_NESTING_DEPTH + 1);
+        let error = PropertySet::parse(&mut Reader::new(&bytes)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("maximum property set nesting depth exceeded"),
+            "unexpected error: {error}"
+        );
     }
 }

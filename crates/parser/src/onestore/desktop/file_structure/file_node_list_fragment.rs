@@ -1,7 +1,7 @@
 use super::parse_context::ParseContext;
 use crate::errors::ErrorKind;
 use crate::errors::Result;
-use crate::onestore::desktop::common::FileChunkReference64x32;
+use crate::onestore::desktop::common::{FileChunkReference, FileChunkReference64x32};
 use crate::onestore::desktop::file_node::FileNode;
 use crate::onestore::desktop::file_node::FileNodeData;
 use crate::onestore::desktop::parse::Parse;
@@ -16,11 +16,22 @@ pub(crate) struct FileNodeListFragment {
 }
 
 impl FileNodeListFragment {
-    pub(crate) fn parse(
-        reader: crate::Reader,
+    /// Parse the fragment that `fragment_ref` points to.
+    ///
+    /// Fails if the fragment has been parsed before (see
+    /// [`ParseContext::visit_fragment`]).
+    pub(crate) fn parse_at(
+        reader: &crate::reader::Reader,
         context: &mut ParseContext,
-        size: usize,
+        fragment_ref: &impl FileChunkReference,
     ) -> Result<Self> {
+        context.visit_fragment(fragment_ref.data_location())?;
+
+        let mut fragment_reader = fragment_ref.resolve_to_reader(reader)?;
+        Self::parse(&mut fragment_reader, context, fragment_ref.data_size())
+    }
+
+    fn parse(reader: crate::Reader, context: &mut ParseContext, size: usize) -> Result<Self> {
         let header = FileNodeListHeader::parse(reader)?;
         let mut file_nodes: Vec<FileNode> = Vec::new();
         let mut file_node_size: usize = 0;

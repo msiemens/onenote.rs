@@ -6,6 +6,7 @@ use crate::onenote::ParserContext;
 use crate::onenote::content::{Content, parse_content};
 use crate::onenote::list::{List, parse_list};
 use crate::onestore::ObjectSpace;
+use std::collections::HashSet;
 
 /// A content outline.
 ///
@@ -267,11 +268,14 @@ pub(crate) fn parse_outline(
         .ok_or_else(|| ErrorKind::MalformedOneNoteData("outline node is missing".into()))?;
     let data = outline_node::parse(outline_object)?;
 
+    let parent_traversal = std::mem::take(&mut ctx.outline);
     let items = data
         .children
         .into_iter()
         .map(|item_id| parse_outline_item(item_id, space, ctx))
-        .collect::<Result<_>>()?;
+        .collect::<Result<_>>();
+    ctx.outline = parent_traversal;
+    let items = items?;
 
     let outline = Outline {
         items,
@@ -290,6 +294,53 @@ pub(crate) fn parse_outline(
     };
 
     Ok(outline)
+}
+
+/// Maximum nesting depth of outline groups and outline elements within an
+/// outline, including outline elements nested in table cells.
+///
+/// Real notes nest far less deeply. The limit keeps a crafted chain of
+/// distinct outline items from exhausting the stack.
+pub(crate) const MAX_OUTLINE_NESTING_DEPTH: u32 = 64;
+
+/// Traversal state of the outline currently being parsed.
+///
+/// Outline items form a tree, so each item may be visited only once per
+/// outline. Rejecting repeated visits stops reference cycles (which would
+/// otherwise recurse until the stack overflows) as well as items shared by
+/// many parents (whose subtrees would otherwise be expanded exponentially).
+#[derive(Debug, Default)]
+pub(crate) struct OutlineTraversal {
+    visited: HashSet<ExGuid>,
+    depth: u32,
+}
+
+/// Parse an outline group or outline element with `parse`, enforcing the
+/// [`OutlineTraversal`] limits.
+fn visit_outline_item<T>(
+    item_id: ExGuid,
+    ctx: &mut ParserContext,
+    parse: impl FnOnce(&mut ParserContext) -> Result<T>,
+) -> Result<T> {
+    if !ctx.outline.visited.insert(item_id) {
+        return Err(ErrorKind::MalformedOneNoteData(
+            format!("outline item {item_id:?} is referenced more than once").into(),
+        )
+        .into());
+    }
+
+    if ctx.outline.depth >= MAX_OUTLINE_NESTING_DEPTH {
+        return Err(ErrorKind::MalformedOneNoteData(
+            "maximum outline nesting depth exceeded".into(),
+        )
+        .into());
+    }
+
+    ctx.outline.depth += 1;
+    let result = parse(ctx);
+    ctx.outline.depth -= 1;
+
+    result
 }
 
 fn parse_outline_item(
@@ -330,29 +381,31 @@ fn parse_outline_group(
     space: &(impl ObjectSpace + ?Sized),
     ctx: &mut ParserContext,
 ) -> Result<OutlineGroup> {
-    let group_object = space
-        .get_object(group_id)
-        .ok_or_else(|| ErrorKind::MalformedOneNoteData("outline group is missing".into()))?;
-    let data = outline_group::parse(group_object)?;
-    if data.last_modified.is_none() {
-        warn!(
-            ctx,
-            "outline group has no last modified time; preserving its contents"
-        );
-    }
+    visit_outline_item(group_id, ctx, |ctx| {
+        let group_object = space
+            .get_object(group_id)
+            .ok_or_else(|| ErrorKind::MalformedOneNoteData("outline group is missing".into()))?;
+        let data = outline_group::parse(group_object)?;
+        if data.last_modified.is_none() {
+            warn!(
+                ctx,
+                "outline group has no last modified time; preserving its contents"
+            );
+        }
 
-    let outlines = data
-        .children
-        .into_iter()
-        .map(|item_id| parse_outline_item(item_id, space, ctx))
-        .collect::<Result<_>>()?;
+        let outlines = data
+            .children
+            .into_iter()
+            .map(|item_id| parse_outline_item(item_id, space, ctx))
+            .collect::<Result<_>>()?;
 
-    let group = OutlineGroup {
-        child_level: data.child_level,
-        outlines,
-    };
+        let group = OutlineGroup {
+            child_level: data.child_level,
+            outlines,
+        };
 
-    Ok(group)
+        Ok(group)
+    })
 }
 
 pub(crate) fn parse_outline_element(
@@ -360,42 +413,242 @@ pub(crate) fn parse_outline_element(
     space: &(impl ObjectSpace + ?Sized),
     ctx: &mut ParserContext,
 ) -> Result<OutlineElement> {
-    let element_object = space
-        .get_object(element_id)
-        .ok_or_else(|| ErrorKind::MalformedOneNoteData("outline element is missing".into()))?;
-    let data = outline_element_node::parse(element_object)?;
-    if data.created_at.is_none() {
-        warn!(
-            ctx,
-            "outline element has no creation timestamp; preserving its contents"
+    visit_outline_item(element_id, ctx, |ctx| {
+        let element_object = space
+            .get_object(element_id)
+            .ok_or_else(|| ErrorKind::MalformedOneNoteData("outline element is missing".into()))?;
+        let data = outline_element_node::parse(element_object)?;
+        if data.created_at.is_none() {
+            warn!(
+                ctx,
+                "outline element has no creation timestamp; preserving its contents"
+            );
+        }
+
+        let children = data
+            .children
+            .into_iter()
+            .map(|item_id| parse_outline_item(item_id, space, ctx))
+            .collect::<Result<_>>()?;
+
+        let contents = data
+            .contents
+            .into_iter()
+            .map(|content_id| parse_content(content_id, space, ctx))
+            .collect::<Result<_>>()?;
+
+        let list_contents = data
+            .list_contents
+            .into_iter()
+            .map(|list_id| parse_list(list_id, space))
+            .collect::<Result<_>>()?;
+
+        let element = OutlineElement {
+            child_level: data.child_level,
+            list_spacing: data.list_spacing,
+            children,
+            contents,
+            list_contents,
+        };
+
+        Ok(element)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_OUTLINE_NESTING_DEPTH, Outline, parse_outline};
+    use crate::errors::Result;
+    use crate::fsshttpb::data::exguid::ExGuid;
+    use crate::one::property::PropertyType;
+    use crate::one::property_set::PropertySetId;
+    use crate::onenote::test_support::{
+        TestSpace, Value, item_id, object, parser_context, u32_value,
+    };
+    use crate::onestore::Object;
+
+    /// An `RgOutlineIndentDistance` value without any indents.
+    fn no_indents() -> Value {
+        Value::Bytes(vec![4, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    fn outline(children: Vec<ExGuid>) -> Object {
+        object(
+            PropertySetId::OutlineNode,
+            vec![
+                (PropertyType::LastModifiedTime, u32_value(0)),
+                (PropertyType::ElementChildNodes, Value::Refs(children)),
+                (
+                    PropertyType::OutlineElementChildLevel,
+                    Value::Bytes(vec![1]),
+                ),
+                (PropertyType::RgOutlineIndentDistance, no_indents()),
+            ],
+        )
+    }
+
+    fn group(children: Vec<ExGuid>) -> Object {
+        object(
+            PropertySetId::OutlineGroup,
+            vec![
+                (PropertyType::LastModifiedTime, u32_value(0)),
+                (PropertyType::ElementChildNodes, Value::Refs(children)),
+                (
+                    PropertyType::OutlineElementChildLevel,
+                    Value::Bytes(vec![1]),
+                ),
+            ],
+        )
+    }
+
+    fn element(children: Vec<ExGuid>, contents: Vec<ExGuid>) -> Object {
+        object(
+            PropertySetId::OutlineElementNode,
+            vec![
+                (PropertyType::CreationTimeStamp, u32_value(0)),
+                (PropertyType::LastModifiedTime, u32_value(0)),
+                (PropertyType::ElementChildNodes, Value::Refs(children)),
+                (
+                    PropertyType::OutlineElementChildLevel,
+                    Value::Bytes(vec![1]),
+                ),
+                (PropertyType::ContentChildNodes, Value::Refs(contents)),
+                (PropertyType::AuthorOriginal, Value::Ref(item_id(0))),
+                (PropertyType::AuthorMostRecent, Value::Ref(item_id(0))),
+            ],
+        )
+    }
+
+    /// A table with a single cell containing `elements`.
+    fn add_table(space: &mut TestSpace, id: u32, elements: Vec<ExGuid>) -> ExGuid {
+        let cell = space.add(
+            id + 2,
+            object(
+                PropertySetId::TableCellNode,
+                vec![
+                    (PropertyType::ElementChildNodes, Value::Refs(elements)),
+                    (PropertyType::RgOutlineIndentDistance, no_indents()),
+                ],
+            ),
+        );
+        let row = space.add(
+            id + 1,
+            object(
+                PropertySetId::TableRowNode,
+                vec![(PropertyType::ElementChildNodes, Value::Refs(vec![cell]))],
+            ),
+        );
+        space.add(
+            id,
+            object(
+                PropertySetId::TableNode,
+                vec![
+                    (PropertyType::LastModifiedTime, u32_value(0)),
+                    (PropertyType::ElementChildNodes, Value::Refs(vec![row])),
+                    (PropertyType::RowCount, u32_value(1)),
+                    (PropertyType::ColumnCount, u32_value(1)),
+                ],
+            ),
+        )
+    }
+
+    /// An outline containing a chain of `depth` nested outline elements.
+    fn nested_outline(depth: u32) -> (TestSpace, ExGuid) {
+        let mut space = TestSpace::default();
+        let mut children = vec![];
+        for id in (1..=depth).rev() {
+            children = vec![space.add(id, element(children, vec![]))];
+        }
+        let root = space.add(depth + 1, outline(children));
+
+        (space, root)
+    }
+
+    fn parse(space: &TestSpace, root: ExGuid) -> Result<Outline> {
+        parse_outline(root, space, &mut parser_context())
+    }
+
+    fn assert_error(result: Result<Outline>, message: &str) {
+        let error = result.expect_err("outline should be rejected").to_string();
+        assert!(error.contains(message), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn test_self_referencing_element_is_rejected() {
+        let mut space = TestSpace::default();
+        space.add(1, element(vec![item_id(1)], vec![]));
+        let root = space.add(2, outline(vec![item_id(1)]));
+
+        assert_error(parse(&space, root), "is referenced more than once");
+    }
+
+    #[test]
+    fn test_cycle_through_group_is_rejected() {
+        let mut space = TestSpace::default();
+        space.add(1, group(vec![item_id(2)]));
+        space.add(2, element(vec![item_id(1)], vec![]));
+        let root = space.add(3, outline(vec![item_id(1)]));
+
+        assert_error(parse(&space, root), "is referenced more than once");
+    }
+
+    #[test]
+    fn test_cycle_through_table_cell_is_rejected() {
+        let mut space = TestSpace::default();
+        let table = add_table(&mut space, 10, vec![item_id(1)]);
+        space.add(1, element(vec![], vec![table]));
+        let root = space.add(2, outline(vec![item_id(1)]));
+
+        assert_error(parse(&space, root), "is referenced more than once");
+    }
+
+    #[test]
+    fn test_shared_item_is_rejected() {
+        // Without this check, k references per level to the same child expand
+        // to k^depth parsed items.
+        let mut space = TestSpace::default();
+        let shared = space.add(1, element(vec![], vec![]));
+        let root = space.add(2, outline(vec![shared, shared]));
+
+        assert_error(parse(&space, root), "is referenced more than once");
+    }
+
+    #[test]
+    fn test_nesting_up_to_the_depth_limit_is_accepted() {
+        let (space, root) = nested_outline(MAX_OUTLINE_NESTING_DEPTH);
+        parse(&space, root).unwrap();
+    }
+
+    #[test]
+    fn test_nesting_beyond_the_depth_limit_is_rejected() {
+        let (space, root) = nested_outline(MAX_OUTLINE_NESTING_DEPTH + 1);
+        assert_error(
+            parse(&space, root),
+            "maximum outline nesting depth exceeded",
         );
     }
 
-    let children = data
-        .children
-        .into_iter()
-        .map(|item_id| parse_outline_item(item_id, space, ctx))
-        .collect::<Result<_>>()?;
+    #[test]
+    fn test_table_cell_nesting_counts_towards_the_depth_limit() {
+        let (mut space, _) = nested_outline(MAX_OUTLINE_NESTING_DEPTH);
+        let table = add_table(&mut space, 1000, vec![item_id(1)]);
+        let wrapper = space.add(2000, element(vec![], vec![table]));
+        let root = space.add(2001, outline(vec![wrapper]));
 
-    let contents = data
-        .contents
-        .into_iter()
-        .map(|content_id| parse_content(content_id, space, ctx))
-        .collect::<Result<_>>()?;
+        assert_error(
+            parse(&space, root),
+            "maximum outline nesting depth exceeded",
+        );
+    }
 
-    let list_contents = data
-        .list_contents
-        .into_iter()
-        .map(|list_id| parse_list(list_id, space))
-        .collect::<Result<_>>()?;
+    #[test]
+    fn test_traversal_state_is_reset_between_outlines() {
+        let mut space = TestSpace::default();
+        let child = space.add(1, element(vec![], vec![]));
+        let root = space.add(2, outline(vec![child]));
 
-    let element = OutlineElement {
-        child_level: data.child_level,
-        list_spacing: data.list_spacing,
-        children,
-        contents,
-        list_contents,
-    };
-
-    Ok(element)
+        let mut ctx = parser_context();
+        parse_outline(root, &space, &mut ctx).unwrap();
+        parse_outline(root, &space, &mut ctx).unwrap();
+    }
 }

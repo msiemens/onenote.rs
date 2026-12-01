@@ -11,6 +11,7 @@ use crate::fsshttpb::packaging::{OneStorePackaging, embedded_packaging_offset};
 use crate::onenote::file_identity::FileIdentity;
 use crate::onenote::ink_recognition::InkRecognizedWord;
 use crate::onenote::notebook::Notebook;
+use crate::onenote::outline::OutlineTraversal;
 use crate::onenote::section::{Section, SectionEntry, SectionGroup};
 use crate::onestore::desktop::one_store_file::RevisionStore;
 use crate::onestore::desktop::parse::Parse;
@@ -20,7 +21,7 @@ use crate::reader::Reader;
 use crate::shared::guid::Guid;
 use crate::warn::Report;
 use bytes::Bytes;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use typed_path::{
     PathType, TypedComponent, TypedPath, TypedPathBuf, UnixComponent, WindowsComponent,
@@ -46,6 +47,8 @@ pub(crate) mod picture;
 pub(crate) mod rich_text;
 pub(crate) mod section;
 pub(crate) mod table;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub(crate) struct ParserContext {
     pub(crate) page: Option<(Uuid, String)>,
@@ -58,6 +61,28 @@ pub(crate) struct ParserContext {
     /// and consumed when ink strokes are parsed, filling
     /// [`InkStroke::recognized_word`](ink::InkStroke::recognized_word).
     pub(crate) recognized_words: HashMap<ExGuid, InkRecognizedWord>,
+
+    /// Traversal state of the outline currently being parsed.
+    pub(crate) outline: OutlineTraversal,
+}
+
+/// Maximum nesting depth of section groups in a notebook.
+///
+/// Real notebooks nest section groups only a few levels deep. The limit stops
+/// section groups that (e.g. through a symbolic link) contain themselves.
+const MAX_SECTION_GROUP_NESTING_DEPTH: u32 = 32;
+
+/// Maximum number of sections and section groups parsed for a notebook.
+///
+/// On a case-insensitive file system or with symbolic links, many entries can
+/// lead to the same section group. The limit keeps a crafted notebook from
+/// making the parser expand such section groups exponentially.
+const MAX_NOTEBOOK_ENTRIES: usize = 10_000;
+
+/// Traversal state of a notebook and its nested section groups.
+struct NotebookTraversal {
+    depth: u32,
+    remaining_entries: usize,
 }
 
 /// The OneNote file parser.
@@ -127,6 +152,19 @@ impl<FS: FileSystem> Parser<FS> {
     /// [`crate::contents::Image`] / [`crate::contents::EmbeddedFile`]
     /// is alive, is unsupported.
     pub fn parse_notebook(&self, path: TypedPath) -> Result<Notebook> {
+        let mut traversal = NotebookTraversal {
+            depth: 0,
+            remaining_entries: MAX_NOTEBOOK_ENTRIES,
+        };
+
+        self.parse_notebook_nested(path, &mut traversal)
+    }
+
+    fn parse_notebook_nested(
+        &self,
+        path: TypedPath,
+        traversal: &mut NotebookTraversal,
+    ) -> Result<Notebook> {
         let source = self.fs.open_file(path)?;
         let store = parse_store_auto(source)?;
 
@@ -141,10 +179,16 @@ impl<FS: FileSystem> Parser<FS> {
             message: "path has no parent directory".into(),
         })?;
         let (entries, color) = notebook::parse_toc(store.data_root())?;
-        let entries = entries
+        let mut entries = entries
             .iter()
             .map(|name| self.resolve_entry_path(base_dir, name))
             .collect::<Result<Vec<_>>>()?;
+
+        // Distinct names can resolve to the same path (e.g. `Group` and
+        // `./Group`). Parse each path only once, so a crafted table of contents
+        // can't make the parser expand the same section group many times.
+        let mut seen = HashSet::new();
+        entries.retain(|path| seen.insert(path.clone()));
 
         let mut report = Report::new();
         let mut sections = Vec::new();
@@ -153,9 +197,21 @@ impl<FS: FileSystem> Parser<FS> {
             .filter(|p| self.fs.exists(p.to_path()).unwrap_or(false))
             .filter(|p| !p.ends_with(b"OneNote_RecycleBin"))
         {
+            let Some(remaining_entries) = traversal.remaining_entries.checked_sub(1) else {
+                report.push_warning(crate::warn::Warning::new(
+                    None,
+                    format!(
+                        "notebook has more than {MAX_NOTEBOOK_ENTRIES} sections and section \
+                         groups; skipping the rest"
+                    ),
+                ));
+                break;
+            };
+            traversal.remaining_entries = remaining_entries;
+
             let entry_ref = entry_path.to_path();
             let result = if self.fs.is_directory(entry_ref).unwrap_or(false) {
-                self.parse_section_group(entry_ref)
+                self.parse_section_group(entry_ref, traversal)
                     .map(SectionEntry::SectionGroup)
             } else {
                 self.parse_section(entry_ref).map(SectionEntry::Section)
@@ -260,7 +316,18 @@ impl<FS: FileSystem> Parser<FS> {
         Parser::new_with_fs(inner_fs).parse_notebook(toc_path.to_path())
     }
 
-    fn parse_section_group(&self, path: TypedPath) -> Result<SectionGroup> {
+    fn parse_section_group(
+        &self,
+        path: TypedPath,
+        traversal: &mut NotebookTraversal,
+    ) -> Result<SectionGroup> {
+        if traversal.depth >= MAX_SECTION_GROUP_NESTING_DEPTH {
+            return Err(ErrorKind::MalformedOneNoteData(
+                "maximum section group nesting depth exceeded".into(),
+            )
+            .into());
+        }
+
         let display_name = file_name_string(path)?;
 
         for entry in self.fs.read_dir(path)? {
@@ -270,13 +337,15 @@ impl<FS: FileSystem> Parser<FS> {
                 .unwrap_or_default();
 
             if is_toc {
-                return self
-                    .parse_notebook(entry.to_path())
-                    .map(|group| SectionGroup {
-                        file_identity: group.file_identity,
-                        display_name,
-                        entries: group.entries,
-                    });
+                traversal.depth += 1;
+                let group = self.parse_notebook_nested(entry.to_path(), traversal);
+                traversal.depth -= 1;
+
+                return group.map(|group| SectionGroup {
+                    file_identity: group.file_identity,
+                    display_name,
+                    entries: group.entries,
+                });
             }
         }
 

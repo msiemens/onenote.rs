@@ -64,7 +64,26 @@ pub(crate) fn parse(object: &Object) -> Result<Data> {
 }
 
 fn parse_list_format(data: Vec<u16>) -> Vec<char> {
-    decode_utf16(data[1..].iter().copied())
+    // The format follows a leading code unit, which a malformed file can leave out.
+    let format = data.get(1..).unwrap_or_default();
+
+    decode_utf16(format.iter().copied())
         .map(|r| r.unwrap_or(REPLACEMENT_CHARACTER))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_list_format;
+
+    #[test]
+    fn test_list_format_skips_the_leading_code_unit() {
+        let format = [0x3, u16::from(b'('), 0xF000, u16::from(b')')];
+        assert_eq!(parse_list_format(format.to_vec()), ['(', '\u{F000}', ')']);
+    }
+
+    #[test]
+    fn test_empty_list_format_is_empty() {
+        assert!(parse_list_format(Vec::new()).is_empty());
+    }
 }

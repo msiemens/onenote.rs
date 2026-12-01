@@ -4,6 +4,7 @@ use crate::one::property_set::PropertySetId;
 use crate::one::property_set::recognized_text_node;
 use crate::onenote::ParserContext;
 use crate::onestore::ObjectSpace;
+use std::collections::HashSet;
 
 /// The handwriting recognition (OCR) result for a [`Page`].
 ///
@@ -144,9 +145,10 @@ pub(crate) fn parse_ink_recognition(
     }
 
     let mut lines = Vec::new();
+    let mut visited = HashSet::new();
     for line_id in recognized_text_node::parse_children(root)? {
         let mut words = Vec::new();
-        collect_words(line_id, space, ctx, &mut words, 0)?;
+        collect_words(line_id, space, ctx, &mut visited, &mut words, 0)?;
         if !words.is_empty() {
             lines.push(InkRecognizedLine { words });
         }
@@ -163,15 +165,28 @@ pub(crate) fn parse_ink_recognition(
 ///
 /// A line groups its words through one or more intermediate block nodes, so we
 /// descend through any container level until we reach the word leaves.
+///
+/// `visited` holds the nodes walked so far. A node reached again is skipped:
+/// in a malformed tree, nodes shared between parents would otherwise be walked
+/// once per path to them, which grows exponentially with the depth.
 fn collect_words(
     id: ExGuid,
     space: &(impl ObjectSpace + ?Sized),
     ctx: &mut ParserContext,
+    visited: &mut HashSet<ExGuid>,
     out: &mut Vec<InkRecognizedWord>,
     depth: u32,
 ) -> Result<()> {
     if depth > MAX_RECOGNITION_DEPTH {
         warn!(ctx, "maximum recognized-text nesting depth exceeded");
+        return Ok(());
+    }
+
+    if !visited.insert(id) {
+        warn!(
+            ctx,
+            "recognized text node {:?} is referenced more than once", id
+        );
         return Ok(());
     }
 
@@ -207,8 +222,73 @@ fn collect_words(
     }
 
     for child_id in recognized_text_node::parse_children(object)? {
-        collect_words(child_id, space, ctx, out, depth + 1)?;
+        collect_words(child_id, space, ctx, visited, out, depth + 1)?;
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_RECOGNITION_DEPTH, parse_ink_recognition};
+    use crate::one::property::PropertyType;
+    use crate::one::property_set::PropertySetId;
+    use crate::onenote::test_support::{TestSpace, Value, object, parser_context};
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn test_shared_recognition_nodes_are_walked_once() {
+        let mut space = TestSpace::default();
+
+        // The word sits below a chain of blocks, each listing the next block
+        // twice. Without a visited set, the word is reached 2^depth times.
+        let text = utf16("word\0\0");
+        let mut text_value = (text.len() as u32).to_le_bytes().to_vec();
+        text_value.extend(text);
+        let mut child = space.add(
+            100,
+            object(
+                PropertySetId::RecognizedTextWord,
+                vec![(PropertyType::RecognizedText, Value::Bytes(text_value))],
+            ),
+        );
+        for level in 0..MAX_RECOGNITION_DEPTH {
+            child = space.add(
+                level,
+                object(
+                    PropertySetId::RecognizedTextBlock,
+                    vec![(
+                        PropertyType::RecognizedTextChildNodes,
+                        Value::Refs(vec![child, child]),
+                    )],
+                ),
+            );
+        }
+        let root = space.add(
+            200,
+            object(
+                PropertySetId::RecognizedTextRoot,
+                vec![(
+                    PropertyType::RecognizedTextChildNodes,
+                    Value::Refs(vec![child]),
+                )],
+            ),
+        );
+
+        let mut ctx = parser_context();
+        let recognition = parse_ink_recognition(root, &space, &mut ctx)
+            .unwrap()
+            .unwrap();
+
+        let words: Vec<_> = recognition
+            .lines()
+            .iter()
+            .flat_map(|line| line.words())
+            .map(|word| word.text())
+            .collect();
+        assert_eq!(words, [Some("word")]);
+    }
 }

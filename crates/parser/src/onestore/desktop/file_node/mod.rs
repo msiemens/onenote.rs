@@ -9,7 +9,6 @@ pub(crate) mod shared;
 
 use crate::Reader;
 use crate::errors::ErrorKind;
-use crate::onestore::desktop::common::FileChunkReference;
 use crate::onestore::desktop::file_node::file_node_chunk_reference::FileNodeChunkReference;
 use crate::onestore::desktop::file_node::global_id_table::{
     GlobalIdTableEntry2FNDX, GlobalIdTableEntry3FNDX, GlobalIdTableEntryFNDX,
@@ -143,8 +142,7 @@ impl FileNode {
             )?),
             2 => FileNodeDataRef::ElementList({
                 let list_ref = FileNodeChunkReference::parse(reader, stp_format, cb_format)?;
-                let mut resolved_reader = list_ref.resolve_to_reader(reader)?;
-                FileNodeList::parse(&mut resolved_reader, context, list_ref.data_size())
+                FileNodeList::parse(reader, context, &list_ref)
             }?),
             _ => FileNodeDataRef::InvalidData,
         };

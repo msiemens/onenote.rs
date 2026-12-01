@@ -332,7 +332,12 @@ fn visible_text(rt: &RichText) -> String {
         if style.hidden() {
             continue;
         }
-        let start = bounds[i].min(utf16.len());
+        // A malformed paragraph can have more styles than text runs; the
+        // extra styles cover no text.
+        let Some(&start) = bounds.get(i) else {
+            break;
+        };
+        let start = start.min(utf16.len());
         let end = bounds
             .get(i + 1)
             .copied()
@@ -362,9 +367,78 @@ fn remove_hyperlink(title: &str) -> String {
             clean_title = format!("{}{}", before_hyperlink, after_hyperlink);
         } else {
             // Sometimes links are broken, in these cases we only consider what is before the mark
-            clean_title = title[..marker_start].to_string();
+            clean_title.truncate(marker_start);
         }
     }
 
     clean_title
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{remove_hyperlink, visible_text};
+    use crate::contents::RichText;
+    use crate::onenote::rich_text::ParagraphStyling;
+
+    fn rich_text(text: &str, indices: Vec<u32>, styles: Vec<ParagraphStyling>) -> RichText {
+        RichText {
+            text: text.to_string(),
+            text_run_formatting: styles,
+            text_run_indices: indices,
+            paragraph_style: ParagraphStyling::default(),
+            paragraph_space_before: 0.0,
+            paragraph_space_after: 0.0,
+            paragraph_line_spacing_exact: None,
+            paragraph_alignment: Default::default(),
+            layout_alignment_in_parent: None,
+            layout_alignment_self: None,
+            note_tags: Vec::new(),
+            embedded_objects: Vec::new(),
+            math_inline_objects: Vec::new(),
+        }
+    }
+
+    fn hidden() -> ParagraphStyling {
+        ParagraphStyling {
+            hidden: true,
+            ..ParagraphStyling::default()
+        }
+    }
+
+    #[test]
+    fn test_visible_text_skips_hidden_runs() {
+        let text = rich_text(
+            "secretTitle",
+            vec![6],
+            vec![hidden(), ParagraphStyling::default()],
+        );
+        assert_eq!(visible_text(&text), "Title");
+    }
+
+    const HYPERLINK_MARKER: &str = "\u{fddf}HYPERLINK \"";
+
+    #[test]
+    fn test_remove_hyperlink_keeps_the_link_text() {
+        let title = format!("See {HYPERLINK_MARKER}https://example.com\"example");
+        assert_eq!(remove_hyperlink(&title), "See example");
+    }
+
+    #[test]
+    fn test_remove_hyperlink_cuts_a_broken_link() {
+        let title = format!("See {HYPERLINK_MARKER}https://example.com");
+        assert_eq!(remove_hyperlink(&title), "See ");
+    }
+
+    #[test]
+    fn test_remove_hyperlink_cuts_a_broken_link_after_a_link() {
+        let title = format!("AB{HYPERLINK_MARKER}x\"C{HYPERLINK_MARKER}broken");
+        assert_eq!(remove_hyperlink(&title), "ABC");
+    }
+
+    #[test]
+    fn test_visible_text_ignores_styles_without_runs() {
+        let styles = vec![ParagraphStyling::default(); 3];
+        let text = rich_text("Title", Vec::new(), styles);
+        assert_eq!(visible_text(&text), "Title");
+    }
 }

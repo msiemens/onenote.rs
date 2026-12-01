@@ -87,6 +87,7 @@ pub(crate) fn parse_section(store: &(impl OneStore + ?Sized), filename: String) 
         page: None,
         report: Report::new(),
         recognized_words: Default::default(),
+        outline: Default::default(),
     };
 
     let metadata = parse_metadata(store.data_root())?;

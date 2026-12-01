@@ -1,10 +1,11 @@
 use core::fmt;
+use std::collections::HashSet;
 
 use super::file_structure::{
     FileNodeListFragment, FreeChunkListFragment, OneStoreHeader, TransactionLogFragment,
 };
 use crate::Reader;
-use crate::errors::Result;
+use crate::errors::{ErrorKind, Result};
 use crate::fsshttpb::data::cell_id::CellId;
 use crate::onestore::desktop::file_structure;
 use crate::onestore::desktop::objects;
@@ -77,7 +78,9 @@ impl Parse for RevisionStore {
 
         let mut free_chunk_list = Vec::new();
         let mut free_chunk_ref = header.fcr_free_chunk_list.clone();
+        let mut visited = HashSet::new();
         while !free_chunk_ref.is_fcr_nil() && !free_chunk_ref.is_fcr_zero() {
+            visit_chain_fragment(&mut visited, &free_chunk_ref, "free chunk list")?;
             let mut reader = free_chunk_ref.resolve_to_reader(reader)?;
             let fragment = FreeChunkListFragment::parse(&mut reader, free_chunk_ref.cb.into())?;
             free_chunk_ref = fragment.fcr_next_chunk.clone();
@@ -86,7 +89,9 @@ impl Parse for RevisionStore {
 
         let mut transaction_log = Vec::new();
         let mut transaction_log_ref = header.fcr_transaction_log.clone();
+        let mut visited = HashSet::new();
         loop {
+            visit_chain_fragment(&mut visited, &transaction_log_ref, "transaction log")?;
             let mut reader = transaction_log_ref.resolve_to_reader(reader)?;
 
             let fragment =
@@ -105,12 +110,8 @@ impl Parse for RevisionStore {
         let mut hashed_chunk_list = Vec::new();
         let mut hash_chunk_ref = header.fcr_hashed_chunk_list.clone();
         while !hash_chunk_ref.is_fcr_nil() && !hash_chunk_ref.is_fcr_zero() {
-            let mut reader = hash_chunk_ref.resolve_to_reader(reader)?;
-            let fragment = FileNodeListFragment::parse(
-                &mut reader,
-                &mut parse_context,
-                hash_chunk_ref.cb as usize,
-            )?;
+            let fragment =
+                FileNodeListFragment::parse_at(reader, &mut parse_context, &hash_chunk_ref)?;
             hash_chunk_ref = fragment.next_fragment.clone();
             hashed_chunk_list.push(fragment);
         }
@@ -118,12 +119,7 @@ impl Parse for RevisionStore {
         let file_node_list_root = &header.fcr_file_node_list_root;
         let raw_file_node_list =
             if !file_node_list_root.is_fcr_nil() && !file_node_list_root.is_fcr_zero() {
-                let mut reader = file_node_list_root.resolve_to_reader(reader)?;
-                FileNodeList::parse(
-                    &mut reader,
-                    &mut parse_context,
-                    file_node_list_root.cb as usize,
-                )?
+                FileNodeList::parse(reader, &mut parse_context, file_node_list_root)?
             } else {
                 FileNodeList::default()
             };
@@ -138,5 +134,50 @@ impl Parse for RevisionStore {
             raw_file_node_list,
             root_file_node_list,
         })
+    }
+}
+
+/// Record that the next fragment of a chain of fragments (such as the
+/// transaction log) at `fragment_ref` is being parsed.
+///
+/// Fails if the chain loops back to a fragment it already visited, which
+/// would otherwise make the parser loop forever.
+fn visit_chain_fragment(
+    visited: &mut HashSet<usize>,
+    fragment_ref: &impl FileChunkReference,
+    chain: &str,
+) -> Result<()> {
+    if !visited.insert(fragment_ref.data_location()) {
+        return Err(ErrorKind::MalformedOneStoreData(
+            format!("{chain} fragments form a cycle").into(),
+        )
+        .into());
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visit_chain_fragment;
+    use crate::onestore::desktop::common::FileChunkReference64x32;
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_chain_looping_back_is_rejected() {
+        let first = FileChunkReference64x32 { stp: 0x400, cb: 64 };
+        let second = FileChunkReference64x32 { stp: 0x800, cb: 64 };
+        let mut visited = HashSet::new();
+
+        visit_chain_fragment(&mut visited, &first, "transaction log").unwrap();
+        visit_chain_fragment(&mut visited, &second, "transaction log").unwrap();
+
+        let error = visit_chain_fragment(&mut visited, &first, "transaction log")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("transaction log fragments form a cycle"),
+            "unexpected error: {error}"
+        );
     }
 }

@@ -154,6 +154,22 @@ fn test_onenote_joplin_examples_notebook(path: &str) {
     assert_debug_snapshot!(parser.parse_notebook(tp(&full)).unwrap());
 }
 
+/// Crafted sections that used to overflow the stack or exhaust memory must be
+/// rejected with a normal error.
+#[parameterized(
+    outline_self_cycle = { "outline-self-cycle.one", "is referenced more than once" },
+    file_node_list_cycle = { "file-node-list-cycle.one", "is referenced more than once" },
+    transaction_log_cycle = { "transaction-log-cycle.one", "transaction log fragments form a cycle" },
+)]
+fn test_malformed_section_is_rejected(path: &str, message: &str) {
+    let full = format!("tests/samples/malformed/{path}");
+    let error = Parser::new().parse_section(tp(&full)).unwrap_err();
+    assert!(
+        error.to_string().contains(message),
+        "unexpected error: {error}"
+    );
+}
+
 #[test]
 fn test_structured_hyperlinks_from_public_fixture() {
     let section = Parser::new()

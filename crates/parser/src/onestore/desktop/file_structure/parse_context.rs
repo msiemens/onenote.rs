@@ -1,19 +1,66 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::errors::{ErrorKind, Result};
 use crate::onestore::desktop::file_structure::{
     TransactionLogFragment, file_node_list_fragment::FileNodeListHeader,
 };
 
+/// Maximum nesting depth of file node lists referenced from file nodes.
+///
+/// Real files nest file node lists only a few levels deep. The limit keeps a
+/// crafted chain of distinct lists from exhausting the stack.
+pub(crate) const MAX_FILE_NODE_LIST_NESTING_DEPTH: u32 = 32;
+
 #[derive(Default)]
 pub(crate) struct ParseContext {
     file_node_count_mapping: HashMap<u32, usize>,
+
+    /// File offsets of all file node list fragments parsed so far.
+    ///
+    /// Each fragment belongs to exactly one list, so a fragment that is
+    /// reached twice is referenced in a cycle or from several places. Both
+    /// would make the parser loop forever or expand the same lists
+    /// exponentially.
+    visited_fragments: HashSet<usize>,
+
+    /// Nesting depth of the file node list being parsed.
+    list_depth: u32,
 }
 
 impl ParseContext {
     pub(crate) fn new() -> Self {
-        Self {
-            file_node_count_mapping: HashMap::new(),
+        Self::default()
+    }
+
+    /// Record that the file node list fragment at `location` is being parsed.
+    pub(crate) fn visit_fragment(&mut self, location: usize) -> Result<()> {
+        if !self.visited_fragments.insert(location) {
+            return Err(ErrorKind::MalformedOneStoreData(
+                format!("file node list fragment at {location:#x} is referenced more than once")
+                    .into(),
+            )
+            .into());
         }
+
+        Ok(())
+    }
+
+    /// Enter a (possibly nested) file node list.
+    pub(crate) fn enter_file_node_list(&mut self) -> Result<()> {
+        if self.list_depth >= MAX_FILE_NODE_LIST_NESTING_DEPTH {
+            return Err(ErrorKind::MalformedOneStoreData(
+                "maximum file node list nesting depth exceeded".into(),
+            )
+            .into());
+        }
+
+        self.list_depth += 1;
+        Ok(())
+    }
+
+    /// Leave a file node list entered with [`Self::enter_file_node_list`].
+    pub(crate) fn exit_file_node_list(&mut self) {
+        self.list_depth -= 1;
     }
 
     /// Returns the maximum number of nodes in the provided node list
@@ -51,5 +98,41 @@ impl ParseContext {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_FILE_NODE_LIST_NESTING_DEPTH, ParseContext};
+
+    #[test]
+    fn test_fragment_visited_twice_is_rejected() {
+        let mut context = ParseContext::new();
+        context.visit_fragment(0x400).unwrap();
+        context.visit_fragment(0x800).unwrap();
+
+        let error = context.visit_fragment(0x400).unwrap_err().to_string();
+        assert!(
+            error.contains("is referenced more than once"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn test_file_node_list_nesting_is_limited() {
+        let mut context = ParseContext::new();
+        for _ in 0..MAX_FILE_NODE_LIST_NESTING_DEPTH {
+            context.enter_file_node_list().unwrap();
+        }
+
+        let error = context.enter_file_node_list().unwrap_err().to_string();
+        assert!(
+            error.contains("maximum file node list nesting depth exceeded"),
+            "unexpected error: {error}"
+        );
+
+        // Leaving a list makes room for another one.
+        context.exit_file_node_list();
+        context.enter_file_node_list().unwrap();
     }
 }

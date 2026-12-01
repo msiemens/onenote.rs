@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Reject outline items that are referenced more than once within an outline,
+  and outlines nested more than 64 levels deep. Previously a crafted section
+  with a cyclic outline reference overflowed the stack and aborted the process.
+  Reported by iamgyun via ClamAV. See GHSA-m4pm-6wqh-gmjr.
+- Limit other recursive and chained structures that a crafted file could use to
+  overflow the stack, loop forever or exhaust memory: nested property sets,
+  nested file node lists and their fragments, the free chunk list, transaction
+  log and hashed chunk list chains, base revision chains in OneDrive files,
+  table-of-contents entries, nested section groups and handwriting recognition
+  trees.
+- Fix panics on crafted sections with an empty number list format, with more
+  text run styles than text runs in a page title, or with a broken hyperlink
+  after another hyperlink in a page title.
+
 ## [2.1.0] - 2026-10-19
 
 ### Added
