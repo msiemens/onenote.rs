@@ -109,7 +109,17 @@ impl Parse for RevisionStore {
         }
 
         let mut parse_context = file_structure::ParseContext::new();
-        parse_context.update_from_transaction_log(&transaction_log, header.c_transactions_in_log);
+        let committed = parse_context
+            .update_from_transaction_log(&transaction_log, header.c_transactions_in_log);
+        if committed < header.c_transactions_in_log {
+            // A truncated log otherwise surfaces later as an unrelated EOF or size mismatch.
+            log::info!(
+                "Transaction log ends after {} of {} committed transactions (cTransactionsInLog); \
+                 node lists written by the missing transactions may read short",
+                committed,
+                header.c_transactions_in_log
+            );
+        }
 
         let mut hashed_chunk_list = Vec::new();
         let mut hash_chunk_ref = header.fcr_hashed_chunk_list.clone();

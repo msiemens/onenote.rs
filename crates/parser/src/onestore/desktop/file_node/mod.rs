@@ -147,6 +147,15 @@ impl FileNode {
                 // FileNodeListFragment (MS-ONESTORE 2.2.4, 2.4.1): read it as an empty
                 // list. Resolving one read a header at offset 0 and failed the section.
                 if list_ref.is_fcr_zero() || list_ref.is_fcr_nil() {
+                    log::debug!(
+                        "File node {:#05x} references no data ({}); reading it as an empty list",
+                        node_id,
+                        if list_ref.is_fcr_zero() {
+                            "fcrZero"
+                        } else {
+                            "fcrNil"
+                        }
+                    );
                     Ok(FileNodeList::default())
                 } else {
                     let mut resolved_reader = list_ref.resolve_to_reader(reader)?;

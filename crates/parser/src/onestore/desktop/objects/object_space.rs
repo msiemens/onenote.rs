@@ -43,6 +43,24 @@ impl ObjectSpace {
     ) -> Result<Self> {
         let id = list_reference.gosid.into();
         let context = &context.with_context_id(id);
+        // MS-ONESTORE 2.1.6: only the last revision manifest list counts, so an
+        // earlier one is no stand-in. Name the real cause when the last one is empty.
+        if list_reference
+            .last_revision
+            .list
+            .file_node_sequence
+            .is_empty()
+        {
+            return Err(ErrorKind::MalformedOneStoreData(
+                format!(
+                    "The last RevisionManifestListReferenceFND of object space {:?} references no data (fcrZero or fcrNil)",
+                    id
+                )
+                .into(),
+            )
+            .into());
+        }
+
         let mut list_iterator = list_reference.last_revision.list.iter_data();
         let mut roots = HashMap::new();
         let mut objects = HashMap::new();
@@ -76,5 +94,35 @@ impl crate::onestore::ObjectSpace for ObjectSpace {
 
     fn metadata_root(&self) -> Option<ExGuid> {
         self.roots.get(&RootRole::MetadataRoot).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::onestore::desktop::file_node::shared::PointerToListFND;
+    use crate::onestore::desktop::file_structure::FileNodeList;
+    use crate::shared::guid::Guid;
+
+    #[test]
+    fn an_empty_last_revision_names_its_cause() {
+        let list_reference = ObjectSpaceManifestListReferenceFND {
+            gosid: crate::onestore::desktop::ExGuid {
+                guid: Guid::nil(),
+                value: 1,
+            },
+            last_revision: PointerToListFND {
+                list: FileNodeList::default(),
+            },
+        };
+        let outer = FileNodeList::default();
+        let mut iterator = outer.iter_data();
+        let context = ParseContext::new();
+        let error = ObjectSpace::parse(&mut iterator, &list_reference, &context)
+            .expect_err("an empty last revision is not an object space");
+        assert!(
+            error.to_string().contains("references no data"),
+            "unexpected error: {error}"
+        );
     }
 }
