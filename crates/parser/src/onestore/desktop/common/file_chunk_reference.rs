@@ -19,7 +19,11 @@ pub(crate) trait FileChunkReference {
             .into());
         }
 
-        original_reader.slice(self.data_location()..self.data_location() + self.data_size())
+        let start = self.data_location();
+        let Some(end) = start.checked_add(self.data_size()) else {
+            return Err(ErrorKind::UnexpectedEof.into());
+        };
+        original_reader.slice(start..end)
     }
 }
 
@@ -113,5 +117,17 @@ mod test {
         let parsed = FileChunkReference32::parse(&mut reader).unwrap();
         assert_eq!(parsed.stp, 8);
         assert_eq!(parsed.cb, 0);
+    }
+
+    #[test]
+    fn resolve_rejects_a_reference_whose_end_overflows() {
+        // A corrupt file can point a chunk at the very end of the address space.
+        let reference = FileChunkReference64x32 {
+            stp: usize::MAX as u64,
+            cb: 16,
+        };
+        let data = [0u8; 32];
+        let reader = Reader::new(&data);
+        assert!(reference.resolve_to_reader(&reader).is_err());
     }
 }
