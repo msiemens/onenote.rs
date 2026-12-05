@@ -208,9 +208,9 @@ mod failed_page_state_tests {
     use crate::onenote::ParserContext;
     use crate::onenote::page_series::parse_page_series;
     use crate::onenote::parse_store_auto;
+    use crate::onenote::test_support::parser_context;
     use crate::onestore::{Object, ObjectSpace, OneStore, OneStoreType};
     use crate::shared::guid::Guid;
-    use crate::warn::Report;
     use bytes::Bytes;
     use std::cell::Cell;
     use std::sync::Arc;
@@ -275,14 +275,6 @@ mod failed_page_state_tests {
         }
     }
 
-    fn new_ctx() -> ParserContext {
-        ParserContext {
-            page: None,
-            report: Report::new(),
-            recognized_words: Default::default(),
-        }
-    }
-
     fn page_data(space: &dyn ObjectSpace) -> page_node::Data {
         let manifest_object = space.get_object(space.content_root().unwrap()).unwrap();
         let manifest = page_manifest_node::parse(manifest_object).unwrap();
@@ -307,7 +299,7 @@ mod failed_page_state_tests {
         let parsed = parse_store_auto(source).unwrap();
         let inner = parsed.as_onestore();
 
-        let mut ctx = new_ctx();
+        let mut ctx = parser_context();
         let (target, space) = page_series_ids(inner, &mut ctx)
             .into_iter()
             .flat_map(|id| {
@@ -332,7 +324,7 @@ mod failed_page_state_tests {
             served: Cell::new(false),
         };
 
-        let mut ctx = new_ctx();
+        let mut ctx = parser_context();
         for id in page_series_ids(&store, &mut ctx) {
             parse_page_series(id, &store, &mut ctx).unwrap();
         }

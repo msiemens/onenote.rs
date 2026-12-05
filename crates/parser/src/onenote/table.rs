@@ -252,18 +252,17 @@ mod tests {
     use crate::one::property_set::{
         PropertySetId, page_series_node, section_node, table_cell_node,
     };
-    use crate::onenote::ParserContext;
     use crate::onenote::content::Content;
     use crate::onenote::outline::{OutlineElement, OutlineItem};
     use crate::onenote::parse_store_auto;
     use crate::onenote::section::{Section, parse_section};
+    use crate::onenote::test_support::parser_context;
     use crate::onestore::shared::compact_id::CompactId;
     use crate::onestore::shared::object_prop_set::ObjectPropSet;
     use crate::onestore::shared::prop_set::PropertySet;
     use crate::onestore::{MappingTable, Object, ObjectSpace, OneStore, OneStoreType};
     use crate::reader::Reader;
     use crate::shared::guid::Guid;
-    use crate::warn::Report;
     use bytes::Bytes;
     use std::cell::Cell;
     use std::collections::HashMap;
@@ -362,11 +361,7 @@ mod tests {
 
     impl<'a> GroupedCells<'a> {
         fn new(inner: &'a dyn OneStore) -> Self {
-            let mut ctx = ParserContext {
-                page: None,
-                report: Report::new(),
-                recognized_words: Default::default(),
-            };
+            let mut ctx = parser_context();
             let root = inner.data_root();
             let content = root.get_object(root.content_root().unwrap()).unwrap();
             let spaces = section_node::parse(content, &mut ctx)

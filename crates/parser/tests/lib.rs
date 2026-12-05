@@ -157,7 +157,6 @@ fn test_onenote_joplin_examples_notebook(path: &str) {
 /// Crafted sections that used to overflow the stack or exhaust memory must be
 /// rejected with a normal error.
 #[parameterized(
-    outline_self_cycle = { "outline-self-cycle.one", "is referenced more than once" },
     file_node_list_cycle = { "file-node-list-cycle.one", "is referenced more than once" },
     transaction_log_cycle = { "transaction-log-cycle.one", "transaction log fragments form a cycle" },
 )]
@@ -167,6 +166,29 @@ fn test_malformed_section_is_rejected(path: &str, message: &str) {
     assert!(
         error.to_string().contains(message),
         "unexpected error: {error}"
+    );
+}
+
+/// A cycle within one page's outline fails only that page: the page is skipped
+/// with a warning and the rest of the section is kept.
+#[test]
+fn test_outline_cycle_skips_the_page() {
+    let section = Parser::new()
+        .parse_section(tp("tests/samples/malformed/outline-self-cycle.one"))
+        .unwrap();
+    let skipped = section
+        .report()
+        .warnings()
+        .iter()
+        .filter(|warning| warning.message().contains("could not be parsed"))
+        .collect::<Vec<_>>();
+    assert_eq!(skipped.len(), 1, "warnings: {:?}", section.report());
+    assert!(
+        skipped[0]
+            .message()
+            .contains("is referenced more than once"),
+        "unexpected warning: {}",
+        skipped[0].message()
     );
 }
 
