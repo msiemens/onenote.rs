@@ -87,6 +87,10 @@ const PAGE_SIZE: u64 = 4096;
 /// plateaus past ~16 pages on small workloads; large-FSSHTTPB
 /// workloads continue to benefit (marginally) up to 1024. 1024 pages ×
 /// 4 KiB = 4 MiB of resident cache per source.
+#[allow(
+    clippy::unwrap_used,
+    reason = "evaluated at compile time, so a zero value fails the build instead of panicking"
+)]
 const CACHE_PAGES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(1024).unwrap();
 
 /// Clears the in-page bits of an offset. `PAGE_SIZE` is a power of two.

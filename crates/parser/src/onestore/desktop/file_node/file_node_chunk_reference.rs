@@ -31,13 +31,13 @@ impl FileNodeChunkReference {
             2 => {
                 let value = reader.get_u16()?;
                 let stp = Vec::from(value.to_le_bytes());
-                let stp_value = (value as u64) * 8;
+                let stp_value = u64::from(value).saturating_mul(8);
                 (stp, stp_value)
             }
             3 => {
                 let value = reader.get_u32()?;
                 let stp = Vec::from(value.to_le_bytes());
-                let stp_value = (value as u64) * 8;
+                let stp_value = u64::from(value).saturating_mul(8);
                 (stp, stp_value)
             }
             _ => Err(ErrorKind::MalformedOneNoteData(
@@ -58,13 +58,13 @@ impl FileNodeChunkReference {
             2 => {
                 let value = reader.get_u8()?;
                 let cb = Vec::from(value.to_le_bytes());
-                let cb_value = (value as u64) * 8;
+                let cb_value = u64::from(value).saturating_mul(8);
                 (cb, cb_value)
             }
             3 => {
                 let value = reader.get_u16()?;
                 let cb = Vec::from(value.to_le_bytes());
-                let cb_value = (value as u64) * 8;
+                let cb_value = u64::from(value).saturating_mul(8);
                 (cb, cb_value)
             }
             _ => Err(ErrorKind::MalformedOneNoteData(
