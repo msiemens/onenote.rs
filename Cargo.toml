@@ -13,5 +13,9 @@ repository = "https://github.com/msiemens/onenote.rs"
 [workspace.dependencies]
 onenote_parser-macros = { version = "=2.1.1", path = "crates/parser-macros" }
 
+[workspace.lints.rust]
+# `cargo fuzz` builds with `--cfg fuzzing`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [workspace.lints.clippy]
 disallowed_macros = "deny"

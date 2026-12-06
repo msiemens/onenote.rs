@@ -1,0 +1,38 @@
+[package]
+name = "onenote_parser-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+onenote_parser = { path = "../crates/parser" }
+typed-path = "0.12.3"
+
+# Keep the fuzz crate out of the main workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "section"
+path = "fuzz_targets/section.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "notebook"
+path = "fuzz_targets/notebook.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "object_graph"
+path = "fuzz_targets/object_graph.rs"
+test = false
+doc = false
+bench = false

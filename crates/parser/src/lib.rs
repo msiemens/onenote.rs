@@ -175,6 +175,9 @@ mod debug;
 pub mod errors;
 pub mod fs;
 mod fsshttpb;
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzzing;
 mod one;
 pub(crate) mod onenote;
 #[cfg(feature = "onepkg")]

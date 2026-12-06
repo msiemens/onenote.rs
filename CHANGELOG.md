@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after another hyperlink in a page title.
 - Return errors instead of overflowing on malformed fragment sizes, file chunk
   references, file data ranges and short reads from a `FileSource`.
+- Add `cargo-fuzz` targets under `fuzz/`: `section` and `notebook` mutate whole
+  files. `object_graph` generates object graphs whose references point at
+  existing objects, starts from the test samples and mutates references
+  directly.
 
 ## [2.1.0] - 2026-10-19
 

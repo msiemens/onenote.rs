@@ -508,6 +508,15 @@ impl ParsedStore {
     }
 }
 
+/// Parse `data` into a revision store and pass it to `f`.
+#[cfg(test)]
+pub(crate) fn with_store<T>(data: &[u8], f: impl FnOnce(&dyn OneStore) -> T) -> Result<T> {
+    let source: Arc<dyn FileSource> = Arc::new(BytesSource::new(Bytes::copy_from_slice(data)));
+    let store = parse_store_auto(source)?;
+
+    Ok(f(store.as_onestore()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoreFormat {
     Desktop,

@@ -100,6 +100,13 @@ impl PropertySet {
         self.values.iter().map(|(_, value)| value)
     }
 
+    /// The properties as `(ID, value)` pairs. The IDs don't include the type
+    /// and boolean bits.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> &[(u32, PropertyValue)] {
+        &self.values
+    }
+
     pub(crate) fn values_with_index(&self) -> impl Iterator<Item = (usize, &PropertyValue)> {
         self.values
             .iter()
