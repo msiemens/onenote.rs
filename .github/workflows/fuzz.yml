@@ -30,10 +30,13 @@ jobs:
         with:
           toolchain: nightly
 
+      # All targets build the same dependencies. One job saves the cache, so the
+      # others don't race it for the same key; each still builds its own binary.
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           shared-key: fuzz
           workspaces: fuzz
+          save-if: ${{ matrix.target == 'notebook' }}
 
       - name: Install cargo-fuzz
         run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
