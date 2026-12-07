@@ -1,8 +1,9 @@
 use crate::Reader;
 use crate::onestore::desktop::common::ObjectDeclarationWithRefCountBody;
+use crate::onestore::desktop::encryption::EncryptionState;
 use crate::onestore::desktop::file_node::FileNodeDataRef;
 use crate::onestore::desktop::file_node::shared::{
-    AttachmentInfo, ObjectDeclaration2RefCount, ObjectDeclarationNode, ParseWithRef,
+    AttachmentInfo, ObjectDeclaration2RefCount, ObjectDeclarationNode, ParseWithPropertySet,
     ReadOnlyObjectDeclaration2RefCount, StringInStorageBuffer, read_property_set,
 };
 use crate::onestore::desktop::parse::Parse;
@@ -33,12 +34,23 @@ impl<RefSize: Parse> ObjectDeclarationNode for ObjectDeclarationWithSizedRefCoun
     }
 }
 
-impl<RefSize: Parse> ParseWithRef<'_> for ObjectDeclarationWithSizedRefCount<RefSize> {
-    fn parse(reader: Reader, data_ref: &FileNodeDataRef) -> crate::errors::Result<Self> {
-        let property_set = read_property_set(reader, data_ref)?;
+impl<RefSize: Parse> ParseWithPropertySet for ObjectDeclarationWithSizedRefCount<RefSize> {
+    fn parse(
+        reader: Reader,
+        data_ref: &FileNodeDataRef,
+        encryption: &EncryptionState,
+    ) -> crate::errors::Result<Self> {
+        let body = ObjectDeclarationWithRefCountBody::parse(reader)?;
+        // These nodes mark encrypted objects individually.
+        let key = if body.is_encrypted() {
+            Some(encryption.object_key()?)
+        } else {
+            None
+        };
+        let property_set = read_property_set(reader, data_ref, key)?;
 
         Ok(Self {
-            body: ObjectDeclarationWithRefCountBody::parse(reader)?,
+            body,
             c_ref: RefSize::parse(reader)?,
             property_set,
         })

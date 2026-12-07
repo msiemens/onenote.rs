@@ -59,6 +59,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Password-protected sections
+
+Sections protected with a password are parsed only when the password is
+supplied. The parser asks a password provider when it finds such a section:
+
+```rust
+use onenote_parser::Parser;
+use onenote_parser::encryption::{Password, PasswordRequest};
+
+let parser = Parser::new().with_password_provider(|request: &PasswordRequest<'_>| {
+    // Return `None` to give up, e.g. after three incorrect passwords.
+    (request.attempt < 3).then(|| Password::new("secret"))
+});
+```
+
+Without the password, `parse_section` fails with `ErrorKind::PasswordRequired`
+or `ErrorKind::IncorrectPassword`, and `parse_notebook` returns the section as
+a `SectionEntry::LockedSection`. Only the AES agile encryption that OneNote
+desktop writes is supported, not password-protected sections in OneDrive
+downloads.
+
 ## Logging
 
 The parser uses the `log` crate for diagnostics. By default, log output is

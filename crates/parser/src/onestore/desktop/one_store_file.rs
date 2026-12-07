@@ -7,6 +7,7 @@ use super::file_structure::{
 use crate::Reader;
 use crate::errors::{ErrorKind, Result};
 use crate::fsshttpb::data::cell_id::CellId;
+use crate::onestore::desktop::encryption::EncryptionState;
 use crate::onestore::desktop::file_structure;
 use crate::onestore::desktop::objects;
 use crate::onestore::desktop::objects::root_file_node_list::RootFileNodeList;
@@ -28,6 +29,7 @@ pub(crate) struct RevisionStore {
     pub(crate) hashed_chunk_list: Vec<FileNodeListFragment>,
     pub(crate) raw_file_node_list: FileNodeList,
     pub(crate) root_file_node_list: RootFileNodeList,
+    pub(crate) encrypted: bool,
 }
 
 impl fmt::Debug for RevisionStore {
@@ -43,6 +45,10 @@ impl fmt::Debug for RevisionStore {
 impl OneStore for RevisionStore {
     fn file_identity(&self) -> crate::shared::guid::Guid {
         self.header.guid_file
+    }
+
+    fn is_encrypted(&self) -> bool {
+        self.encrypted
     }
 
     fn get_type(&self) -> Result<OneStoreType> {
@@ -72,8 +78,10 @@ impl OneStore for RevisionStore {
     }
 }
 
-impl Parse for RevisionStore {
-    fn parse(reader: Reader) -> Result<Self> {
+impl RevisionStore {
+    /// Parses a OneNote 2016 file. Password-protected sections are decrypted
+    /// with a password from `encryption`.
+    pub(crate) fn parse(reader: Reader, encryption: EncryptionState) -> Result<Self> {
         let header = OneStoreHeader::parse(reader)?;
 
         let mut free_chunk_list = Vec::new();
@@ -104,7 +112,7 @@ impl Parse for RevisionStore {
             }
         }
 
-        let mut parse_context = file_structure::ParseContext::new();
+        let mut parse_context = file_structure::ParseContext::with_encryption(encryption);
         parse_context.update_from_transaction_log(&transaction_log);
 
         let mut hashed_chunk_list = Vec::new();
@@ -123,8 +131,11 @@ impl Parse for RevisionStore {
             } else {
                 FileNodeList::default()
             };
+        let encrypted = parse_context.encryption.is_encrypted();
+        let file_data_key = parse_context.encryption.file_data_key()?;
         let parse_context = objects::parse_context::ParseContext::new();
-        let root_file_node_list = RootFileNodeList::parse(&raw_file_node_list, &parse_context)?;
+        let root_file_node_list =
+            RootFileNodeList::parse(&raw_file_node_list, &parse_context, file_data_key)?;
 
         Ok(Self {
             header,
@@ -133,6 +144,7 @@ impl Parse for RevisionStore {
             hashed_chunk_list,
             raw_file_node_list,
             root_file_node_list,
+            encrypted,
         })
     }
 }

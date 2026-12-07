@@ -471,6 +471,7 @@ Notebook {
                         b: 228,
                     },
                 ),
+                encrypted: false,
                 report: Report {
                     warnings: [],
                 },
@@ -1395,6 +1396,7 @@ Notebook {
                                     b: 117,
                                 },
                             ),
+                            encrypted: false,
                             report: Report {
                                 warnings: [],
                             },
@@ -2319,6 +2321,7 @@ Notebook {
                                                 b: 170,
                                             },
                                         ),
+                                        encrypted: false,
                                         report: Report {
                                             warnings: [],
                                         },
@@ -2801,6 +2804,7 @@ Notebook {
                                     b: 228,
                                 },
                             ),
+                            encrypted: false,
                             report: Report {
                                 warnings: [],
                             },

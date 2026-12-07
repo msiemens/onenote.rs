@@ -40,7 +40,7 @@ pub(crate) struct RevisionManifestStart6FND {
     /// ID of a dependency revision
     pub(crate) rid_dependent: ExGuid,
     pub(crate) revision_role: u32,
-    odcs_default: u16,
+    pub(crate) odcs_default: u16,
 }
 
 #[derive(Debug, Clone, Parse)]

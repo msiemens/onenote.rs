@@ -19,6 +19,11 @@ pub mod shared;
 pub(crate) trait OneStore: fmt::Debug {
     fn file_identity(&self) -> Guid;
 
+    /// Whether the store holds password-protected data.
+    fn is_encrypted(&self) -> bool {
+        false
+    }
+
     fn get_type(&self) -> Result<OneStoreType>;
 
     fn data_root(&self) -> &dyn ObjectSpace;

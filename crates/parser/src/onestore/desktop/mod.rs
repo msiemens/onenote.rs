@@ -2,6 +2,7 @@
 //! Parses `.one` files and has partial support for `.onetoc2` files.
 
 mod common;
+pub(crate) mod encryption;
 mod file_node;
 pub(crate) mod file_structure;
 mod objects;

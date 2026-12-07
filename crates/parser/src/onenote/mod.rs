@@ -1,6 +1,7 @@
 #![deny(clippy::disallowed_macros)]
 
 use crate::FileSystem;
+use crate::encryption::{FixedPassword, Password, PasswordProvider};
 use crate::errors::{ErrorKind, Result};
 use crate::fs::FileSource;
 use crate::fs::file_source::BytesSource;
@@ -12,7 +13,9 @@ use crate::onenote::file_identity::FileIdentity;
 use crate::onenote::ink_recognition::InkRecognizedWord;
 use crate::onenote::notebook::Notebook;
 use crate::onenote::outline::OutlineTraversal;
-use crate::onenote::section::{Section, SectionEntry, SectionGroup};
+use crate::onenote::section::{LockedSection, Section, SectionEntry, SectionGroup};
+use crate::onestore::desktop::encryption::EncryptionState;
+use crate::onestore::desktop::file_structure::OneStoreHeader;
 use crate::onestore::desktop::one_store_file::RevisionStore;
 use crate::onestore::desktop::parse::Parse;
 use crate::onestore::fsshttpb::parse_store;
@@ -92,12 +95,16 @@ struct NotebookTraversal {
 /// auto-detect OneNote 2016 (desktop) and OneDrive (FSSHTTP) formats and will
 /// return an error if the input is not the expected file type.
 ///
+/// Password-protected sections are parsed only if a password is supplied, see
+/// [`Parser::with_password_provider`].
+///
 /// # Thread safety
 ///
-/// The parser is stateless and can be shared across threads.
+/// The parser keeps no state between parses and can be shared across threads.
 #[cfg(feature = "native-fs")]
 pub struct Parser<FS: FileSystem = NativeFs> {
     fs: FS,
+    passwords: Option<Arc<dyn PasswordProvider>>,
 }
 
 /// The OneNote file parser.
@@ -107,12 +114,16 @@ pub struct Parser<FS: FileSystem = NativeFs> {
 /// auto-detect OneNote 2016 (desktop) and OneDrive (FSSHTTP) formats and will
 /// return an error if the input is not the expected file type.
 ///
+/// Password-protected sections are parsed only if a password is supplied, see
+/// [`Parser::with_password_provider`].
+///
 /// # Thread safety
 ///
-/// The parser is stateless and can be shared across threads.
+/// The parser keeps no state between parses and can be shared across threads.
 #[cfg(not(feature = "native-fs"))]
 pub struct Parser<FS: FileSystem> {
     fs: FS,
+    passwords: Option<Arc<dyn PasswordProvider>>,
 }
 
 #[cfg(feature = "native-fs")]
@@ -122,7 +133,7 @@ impl Parser<NativeFs> {
     /// The parser holds no state; reuse a single instance across multiple
     /// parses if desired.
     pub fn new() -> Parser<NativeFs> {
-        Parser { fs: NativeFs {} }
+        Parser::new_with_fs(NativeFs {})
     }
 }
 
@@ -133,7 +144,45 @@ impl<FS: FileSystem> Parser<FS> {
     /// - `fs`: An instance of an object implementing the `FileSystem` trait.
     ///   This parameter provides the necessary file system operations for the `Parser`.
     pub fn new_with_fs(fs: FS) -> Parser<FS> {
-        Parser { fs }
+        Parser {
+            fs,
+            passwords: None,
+        }
+    }
+
+    /// Use `provider` to get passwords for password-protected sections.
+    ///
+    /// The provider is asked only when a password-protected section is found.
+    /// Without a password, such a section fails to parse with
+    /// [`ErrorKind::PasswordRequired`]; in a notebook it is returned as a
+    /// [`SectionEntry::LockedSection`].
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use onenote_parser::Parser;
+    /// use onenote_parser::encryption::{Password, PasswordRequest};
+    /// use typed_path::TypedPath;
+    ///
+    /// let parser = Parser::new().with_password_provider(|request: &PasswordRequest<'_>| {
+    ///     // Ask the user, and give up after three incorrect passwords.
+    ///     (request.attempt < 3).then(|| Password::new("secret"))
+    /// });
+    /// let section = parser.parse_section(TypedPath::derive("Protected.one"))?;
+    /// # Ok::<(), onenote_parser::errors::Error>(())
+    /// ```
+    pub fn with_password_provider(mut self, provider: impl PasswordProvider + 'static) -> Self {
+        self.passwords = Some(Arc::new(provider));
+        self
+    }
+
+    /// Try `password` for every password-protected section.
+    ///
+    /// Sections with a different password fail with
+    /// [`ErrorKind::IncorrectPassword`]; in a notebook they are returned as a
+    /// [`SectionEntry::LockedSection`].
+    pub fn with_password(self, password: impl Into<Password>) -> Self {
+        self.with_password_provider(FixedPassword(password.into()))
     }
 
     /// Parse a OneNote notebook.
@@ -166,7 +215,7 @@ impl<FS: FileSystem> Parser<FS> {
         traversal: &mut NotebookTraversal,
     ) -> Result<Notebook> {
         let source = self.fs.open_file(path)?;
-        let store = parse_store_auto(source)?;
+        let store = parse_store_auto(source, self.encryption_state(path))?;
 
         if store.get_type()? != OneStoreType::TableOfContents {
             return Err(ErrorKind::NotATocFile {
@@ -214,7 +263,7 @@ impl<FS: FileSystem> Parser<FS> {
                 self.parse_section_group(entry_ref, traversal)
                     .map(SectionEntry::SectionGroup)
             } else {
-                self.parse_section(entry_ref).map(SectionEntry::Section)
+                self.parse_section_entry(entry_ref)
             };
 
             match result {
@@ -250,7 +299,7 @@ impl<FS: FileSystem> Parser<FS> {
     /// section file.
     pub fn parse_section_buffer(self, data: &[u8], file_name: TypedPath) -> Result<Section> {
         let source: Arc<dyn FileSource> = Arc::new(BytesSource::new(Bytes::copy_from_slice(data)));
-        let store = parse_store_auto(source)?;
+        let store = parse_store_auto(source, self.encryption_state(file_name))?;
         let file_name = file_name.to_string_lossy().into_owned();
 
         if store.get_type()? != OneStoreType::Section {
@@ -268,9 +317,12 @@ impl<FS: FileSystem> Parser<FS> {
     /// without resolving them into the high-level [`Section`] / [`Notebook`]
     /// types. The exact format of the returned string is unstable and should
     /// not be parsed by scripts.
+    ///
+    /// Password-protected sections are not decrypted and fail with
+    /// [`ErrorKind::PasswordRequired`].
     pub fn dump_onestore(&self, data: &[u8]) -> Result<String> {
         let source: Arc<dyn FileSource> = Arc::new(BytesSource::new(Bytes::copy_from_slice(data)));
-        let store = parse_store_auto(source)?;
+        let store = parse_store_auto(source, EncryptionState::default())?;
         Ok(format!("{:#?}", store))
     }
 
@@ -281,13 +333,15 @@ impl<FS: FileSystem> Parser<FS> {
     /// encountered while parsing, reachable via [`Section::report`].
     ///
     /// Returns [`ErrorKind::NotASectionFile`] if the file does not contain a
-    /// section.
+    /// section. A password-protected section fails with
+    /// [`ErrorKind::PasswordRequired`] or [`ErrorKind::IncorrectPassword`]
+    /// unless the password is supplied, see [`Parser::with_password_provider`].
     ///
     /// The file is read on demand; mutating it while a parse is in
     /// progress, or while a derived attachment is alive, is unsupported.
     pub fn parse_section(&self, path: TypedPath) -> Result<Section> {
         let source = self.fs.open_file(path)?;
-        let store = parse_store_auto(source)?;
+        let store = parse_store_auto(source, self.encryption_state(path))?;
 
         if store.get_type()? != OneStoreType::Section {
             return Err(ErrorKind::NotASectionFile {
@@ -313,7 +367,38 @@ impl<FS: FileSystem> Parser<FS> {
         let store = crate::onepkg::PackageStore::from_bytes(&data)?;
         let inner_fs = crate::onepkg::PackageFs::new(&store);
         let toc_path = store.toc_path().to_path_buf();
-        Parser::new_with_fs(inner_fs).parse_notebook(toc_path.to_path())
+        Parser {
+            fs: inner_fs,
+            passwords: self.passwords.clone(),
+        }
+        .parse_notebook(toc_path.to_path())
+    }
+
+    /// Parse a section of a notebook. A password-protected section that cannot
+    /// be unlocked is returned as a [`LockedSection`].
+    fn parse_section_entry(&self, path: TypedPath) -> Result<SectionEntry> {
+        match self.parse_section(path) {
+            Ok(section) => Ok(SectionEntry::Section(section)),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::PasswordRequired { .. } | ErrorKind::IncorrectPassword { .. }
+                ) =>
+            {
+                let source = self.fs.open_file(path)?;
+                let header = OneStoreHeader::parse(&mut Reader::from_source(source))?;
+
+                Ok(SectionEntry::LockedSection(LockedSection {
+                    file_identity: FileIdentity::new(header.guid_file),
+                    display_name: file_name_string(path)?.trim_end_matches(".one").to_string(),
+                }))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn encryption_state(&self, path: TypedPath) -> EncryptionState {
+        EncryptionState::new(self.passwords.clone(), path.to_string_lossy().into_owned())
     }
 
     fn parse_section_group(
@@ -479,6 +564,8 @@ impl<FS: FileSystem> Parser<FS> {
     }
 }
 
+// Only one value exists per parse, so the size difference does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum ParsedStore {
     Desktop(RevisionStore),
@@ -512,7 +599,7 @@ impl ParsedStore {
 #[cfg(test)]
 pub(crate) fn with_store<T>(data: &[u8], f: impl FnOnce(&dyn OneStore) -> T) -> Result<T> {
     let source: Arc<dyn FileSource> = Arc::new(BytesSource::new(Bytes::copy_from_slice(data)));
-    let store = parse_store_auto(source)?;
+    let store = parse_store_auto(source, EncryptionState::default())?;
 
     Ok(f(store.as_onestore()))
 }
@@ -523,7 +610,10 @@ enum StoreFormat {
     FssHttpB { packaging_offset: usize },
 }
 
-fn parse_store_auto(source: Arc<dyn FileSource>) -> Result<ParsedStore> {
+fn parse_store_auto(
+    source: Arc<dyn FileSource>,
+    encryption: EncryptionState,
+) -> Result<ParsedStore> {
     let new_reader = || Reader::from_source(source.clone());
     match sniff_store_format(&source) {
         Some(StoreFormat::FssHttpB { packaging_offset }) => {
@@ -537,7 +627,7 @@ fn parse_store_auto(source: Arc<dyn FileSource>) -> Result<ParsedStore> {
         }
         Some(StoreFormat::Desktop) => {
             let mut reader = new_reader();
-            let store = RevisionStore::parse(&mut reader)?;
+            let store = RevisionStore::parse(&mut reader, encryption)?;
             Ok(ParsedStore::Desktop(store))
         }
         None => {
@@ -549,7 +639,7 @@ fn parse_store_auto(source: Arc<dyn FileSource>) -> Result<ParsedStore> {
             };
 
             let mut reader = new_reader();
-            match RevisionStore::parse(&mut reader) {
+            match RevisionStore::parse(&mut reader, encryption) {
                 Ok(store) => Ok(ParsedStore::Desktop(store)),
                 Err(_) => Err(fss_err),
             }

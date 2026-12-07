@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Password-protected sections** in the desktop format can be parsed when the
+  password is supplied with `Parser::with_password_provider` or
+  `Parser::with_password`. The provider is asked only for protected sections
+  and again after an incorrect password. Text, images and attachments are
+  decrypted. Only the AES agile encryption that
+  OneNote desktop writes is supported; other schemes fail with
+  `ErrorKind::UnsupportedEncryption`. Protected sections in OneDrive downloads
+  (FSSHTTP packaging) are not supported yet.
+- `Section::is_encrypted()` tells whether a section is password protected.
+- `Error::kind()` exposes the kind of a parsing error.
+
+### Changed
+
+- **Breaking:** `SectionEntry` has a new `LockedSection` variant. Notebooks
+  return password-protected sections that could not be unlocked as a
+  `LockedSection` (with its file identity and name) instead of omitting them.
+- **Breaking:** `ErrorKind` has new variants `PasswordRequired`,
+  `IncorrectPassword` and `UnsupportedEncryption`.
+- Revisions with an `odcsDefault` value other than `0x0000` or `0x0002` are
+  now rejected as malformed, as [MS-ONESTORE] requires.
+- `Parser::dump_onestore` no longer shows the property sets of hashed chunk
+  descriptors. They duplicate objects that revisions declare.
+
 ## [2.1.1] - 2026-12-05
 
 ### Security

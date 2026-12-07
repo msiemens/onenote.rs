@@ -209,6 +209,7 @@ mod failed_page_state_tests {
     use crate::onenote::page_series::parse_page_series;
     use crate::onenote::parse_store_auto;
     use crate::onenote::test_support::parser_context;
+    use crate::onestore::desktop::encryption::EncryptionState;
     use crate::onestore::{Object, ObjectSpace, OneStore, OneStoreType};
     use crate::shared::guid::Guid;
     use bytes::Bytes;
@@ -296,7 +297,7 @@ mod failed_page_state_tests {
         let data = std::fs::read(path).unwrap();
         // A desktop-format (MS-ONESTORE) sample: the only one with recognized handwriting.
         let source: Arc<dyn FileSource> = Arc::new(BytesSource::new(Bytes::copy_from_slice(&data)));
-        let parsed = parse_store_auto(source).unwrap();
+        let parsed = parse_store_auto(source, EncryptionState::default()).unwrap();
         let inner = parsed.as_onestore();
 
         let mut ctx = parser_context();

@@ -39,6 +39,21 @@ impl ObjectPropSet {
 
 impl ObjectPropSet {
     pub(crate) fn parse(reader: Reader) -> Result<ObjectPropSet> {
+        let (object_ids, object_space_ids, context_ids) = Self::parse_streams(reader)?;
+        let properties = PropertySet::parse(reader)?;
+
+        Ok(ObjectPropSet {
+            object_ids,
+            object_space_ids,
+            context_ids,
+            properties,
+        })
+    }
+
+    /// Parses the OID, OSID and ContextID streams that precede the property set.
+    pub(crate) fn parse_streams(
+        reader: Reader,
+    ) -> Result<(Vec<CompactId>, Vec<CompactId>, Vec<CompactId>)> {
         let header = ObjectStreamHeader::parse(reader)?;
         let object_ids = Self::parse_compact_ids(reader, header.count)?;
 
@@ -56,14 +71,7 @@ impl ObjectPropSet {
             };
         }
 
-        let properties = PropertySet::parse(reader)?;
-
-        Ok(ObjectPropSet {
-            object_ids,
-            object_space_ids,
-            context_ids,
-            properties,
-        })
+        Ok((object_ids, object_space_ids, context_ids))
     }
 
     /// `count` comes straight from the file; grow the `Vec` as elements

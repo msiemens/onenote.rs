@@ -208,6 +208,10 @@ fn parse<'a>(
             // revision's general node sequence. Reference counts are not used
             // while materializing the revision's object state.
             iterator.next();
+        } else if let FileNodeData::ObjectDataEncryptionKeyV2FNDX(_) = current {
+            // The key was already used to decrypt the revision's objects while
+            // the file node lists were parsed.
+            iterator.next();
         } else {
             return Err(
                 onestore_parse_error!("Unexpected node (parsing Revision): {:?}", current).into(),
@@ -289,6 +293,7 @@ fn find_dependency_object(
 #[cfg(test)]
 mod tests {
     use super::try_parse;
+    use crate::onestore::desktop::encryption::test_data;
     use crate::onestore::desktop::file_node::file_node_chunk_reference::FileNodeChunkReference;
     use crate::onestore::desktop::file_node::revision_manifest::RevisionManifestStart6FND;
     use crate::onestore::desktop::file_node::shared::{
@@ -327,6 +332,31 @@ mod tests {
             file_node_sequence: vec![
                 FileNode::from_data(FileNodeData::RevisionManifestStart6FND(start)),
                 FileNode::from_data(FileNodeData::ObjectInfoDependencyOverridesFND(overrides)),
+                FileNode::from_data(FileNodeData::RevisionManifestEndFND),
+            ],
+        };
+        let mut iterator = list.iter_data();
+        let context = ParseContext::new();
+        let revisions = HashMap::new();
+
+        let revision = try_parse(&mut iterator, &context, &revisions)
+            .unwrap()
+            .expect("revision should be recognized");
+
+        assert!(revision.objects.is_empty());
+        assert!(iterator.next().is_none());
+    }
+
+    #[test]
+    fn accepts_encryption_key_in_revision_node_sequence() {
+        let FileNodeData::RevisionManifestStart6FND(start) = test_data::revision_start(0x0002)
+        else {
+            unreachable!()
+        };
+        let list = FileNodeList {
+            file_node_sequence: vec![
+                FileNode::from_data(FileNodeData::RevisionManifestStart6FND(start)),
+                FileNode::from_data(test_data::encryption_key()),
                 FileNode::from_data(FileNodeData::RevisionManifestEndFND),
             ],
         };

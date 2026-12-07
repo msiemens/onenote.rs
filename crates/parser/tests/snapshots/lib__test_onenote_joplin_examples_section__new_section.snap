@@ -395,6 +395,7 @@ Section {
             b: 202,
         },
     ),
+    encrypted: false,
     report: Report {
         warnings: [
             Warning {

@@ -2305,6 +2305,7 @@ Section {
             b: 111,
         },
     ),
+    encrypted: false,
     report: Report {
         warnings: [],
     },

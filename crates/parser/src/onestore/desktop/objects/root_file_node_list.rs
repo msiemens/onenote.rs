@@ -1,6 +1,7 @@
 use super::file_data_store::FileDataStore;
 use crate::errors::Result;
 use crate::fsshttpb::data::exguid::ExGuid;
+use crate::onestore::desktop::encryption::object_key::ObjectKey;
 use crate::onestore::desktop::file_node::FileNodeData;
 use crate::onestore::desktop::file_structure::FileNodeList;
 use crate::onestore::desktop::objects::object_space::ObjectSpace;
@@ -33,11 +34,16 @@ impl<'a> RootFileNodeList {
         &self.object_spaces
     }
 
+    /// `file_data_key` decrypts the files of a password-protected section.
     pub(crate) fn parse(
         node_list: &'a FileNodeList,
         context: &'a ParseContext<'a>,
+        file_data_key: Option<ObjectKey>,
     ) -> Result<Self> {
-        let file_data_store = Self::find_file_data_store(node_list)?;
+        let mut file_data_store = Self::find_file_data_store(node_list)?;
+        if let Some(file_data_store) = &mut file_data_store {
+            file_data_store.key = file_data_key;
+        }
 
         let context = if let Some(file_data_store) = &file_data_store {
             context.with_file_data_store(file_data_store)

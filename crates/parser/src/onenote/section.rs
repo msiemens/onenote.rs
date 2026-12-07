@@ -13,6 +13,7 @@ use crate::warn::Report;
 pub enum SectionEntry {
     Section(Section),
     SectionGroup(SectionGroup),
+    LockedSection(LockedSection),
 }
 
 /// A OneNote section.
@@ -27,6 +28,7 @@ pub struct Section {
     display_name: String,
     page_series: Vec<PageSeries>,
     color: Option<Color>,
+    encrypted: bool,
     pub(crate) report: Report,
 }
 
@@ -51,9 +53,36 @@ impl Section {
         self.color
     }
 
+    /// Whether the section is password protected.
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
     /// Non-fatal warnings encountered while parsing this section.
     pub fn report(&self) -> &Report {
         &self.report
+    }
+}
+
+/// A password-protected section of a notebook that could not be unlocked.
+///
+/// Returned in place of a [`Section`] when no correct password was supplied
+/// for it, see [`Parser::with_password_provider`](crate::Parser::with_password_provider).
+#[derive(Clone, Debug)]
+pub struct LockedSection {
+    pub(crate) file_identity: FileIdentity,
+    pub(crate) display_name: String,
+}
+
+impl LockedSection {
+    /// The identity stored in the section file.
+    pub fn file_identity(&self) -> FileIdentity {
+        self.file_identity
+    }
+
+    /// The section name, derived from its file name.
+    pub fn display_name(&self) -> &str {
+        &self.display_name
     }
 }
 
@@ -110,6 +139,7 @@ pub(crate) fn parse_section(store: &(impl OneStore + ?Sized), filename: String) 
         display_name,
         page_series,
         color: metadata.color,
+        encrypted: store.is_encrypted(),
         report: ctx.report,
     })
 }

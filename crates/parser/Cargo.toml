@@ -29,17 +29,23 @@ native-fs = []
 onepkg = ["dep:cab"]
 
 [dependencies]
+aes = "0.9"
+base64 = "0.23"
 bytes = "1.11"
+cbc = "0.2"
 encoding_rs = "0.8"
 enum-primitive-derive = "0.3"
 itertools = "0.14"
 log = "0.4"
 num-traits = "0.2"
+roxmltree = "0.21"
 sanitize-filename = "0.6"
+sha2 = "0.11"
 thiserror = "2.0"
 time = { version = "0.3", features = ["macros"] }
 uuid = "1.19"
 widestring = "1.2"
+zeroize = "1.9"
 
 onenote_parser-macros = { workspace = true }
 cab = { version = "0.6", optional = true }

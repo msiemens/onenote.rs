@@ -2,11 +2,15 @@ use bytes::Bytes;
 use insta::assert_debug_snapshot;
 use onenote_parser::Parser;
 use onenote_parser::contents::{Content, OutlineElement, OutlineItem, TextHyperlink};
+use onenote_parser::encryption::{Password, PasswordRequest};
+use onenote_parser::errors::ErrorKind;
 use onenote_parser::fs::native_fs::NativeFs;
 use onenote_parser::fs::{FileSource, FileSystem};
-use onenote_parser::section::SectionEntry;
+use onenote_parser::section::{Section, SectionEntry};
 use std::io;
-use std::sync::Arc;
+use std::io::Read;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use typed_path::{TypedPath, TypedPathBuf};
 use yare::parameterized;
 
@@ -97,7 +101,7 @@ fn notebook_entries_expose_distinct_file_identities() {
         .iter()
         .find_map(|entry| match entry {
             SectionEntry::SectionGroup(group) => Some(group),
-            SectionEntry::Section(_) => None,
+            SectionEntry::Section(_) | SectionEntry::LockedSection(_) => None,
         })
         .expect("public fixture should contain a section group");
 
@@ -105,7 +109,200 @@ fn notebook_entries_expose_distinct_file_identities() {
     assert!(group.entries().iter().all(|entry| match entry {
         SectionEntry::Section(section) => section.file_identity() != group.file_identity(),
         SectionEntry::SectionGroup(child) => child.file_identity() != group.file_identity(),
+        SectionEntry::LockedSection(section) => section.file_identity() != group.file_identity(),
     }));
+}
+
+#[test]
+fn password_provider_is_not_asked_for_unencrypted_sections() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let parser = Parser::new().with_password_provider({
+        let calls = calls.clone();
+        move |_: &PasswordRequest<'_>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some(Password::new("unused"))
+        }
+    });
+
+    let notebook = parser
+        .parse_notebook(tp("tests/samples/Open Notebook.onetoc2"))
+        .unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(notebook.entries().iter().all(|entry| match entry {
+        SectionEntry::Section(section) => !section.is_encrypted(),
+        SectionEntry::SectionGroup(_) => true,
+        SectionEntry::LockedSection(_) => false,
+    }));
+}
+
+const ENCRYPTED_NOTEBOOK: &str = "tests/samples/encrypted/Open Notebook.onetoc2";
+const ENCRYPTED_SECTION: &str = "tests/samples/encrypted/Encrypted.one";
+
+/// Supplies the throwaway passwords of the sections in `tests/samples/encrypted`.
+fn sample_password(request: &PasswordRequest<'_>) -> Option<Password> {
+    let password = if request.file.ends_with("Enc2.one") {
+        "password2"
+    } else {
+        "password"
+    };
+    (request.attempt == 0).then(|| Password::new(password))
+}
+
+#[test]
+fn test_parse_encrypted_notebook() {
+    let path = tp(ENCRYPTED_NOTEBOOK);
+
+    let parser = Parser::new().with_password_provider(sample_password);
+    assert_debug_snapshot!(parser.parse_notebook(path).unwrap());
+}
+
+#[test]
+fn encrypted_section_decrypts_images_and_attachments() {
+    let encrypted = Parser::new()
+        .with_password("password")
+        .parse_section(tp(ENCRYPTED_SECTION))
+        .unwrap();
+    let unencrypted = Parser::new()
+        .parse_section(tp("tests/samples/encrypted/Not encrypted.one"))
+        .unwrap();
+
+    let data = FileData::collect(&encrypted);
+    let unencrypted_data = FileData::collect(&unencrypted);
+
+    assert!(encrypted.is_encrypted());
+    assert_eq!(data.images.len(), 1);
+    assert!(data.images[0].starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(data.images, unencrypted_data.images);
+    assert_eq!(
+        data.files,
+        [(
+            "sample_enc.txt".to_owned(),
+            b"Some sample attachment\nin the encrypted section\n".to_vec()
+        )]
+    );
+}
+
+#[test]
+fn encrypted_section_requires_password() {
+    let err = Parser::new()
+        .parse_section(tp(ENCRYPTED_SECTION))
+        .unwrap_err();
+
+    assert!(matches!(
+        err.kind(),
+        ErrorKind::PasswordRequired { file } if file.ends_with("Encrypted.one")
+    ));
+}
+
+#[test]
+fn encrypted_section_rejects_incorrect_password() {
+    let err = Parser::new()
+        .with_password("password2")
+        .parse_section(tp(ENCRYPTED_SECTION))
+        .unwrap_err();
+
+    assert!(matches!(
+        err.kind(),
+        ErrorKind::IncorrectPassword { file } if file.ends_with("Encrypted.one")
+    ));
+}
+
+#[test]
+fn password_provider_is_asked_again_after_incorrect_password() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let parser = Parser::new().with_password_provider({
+        let attempts = attempts.clone();
+        move |request: &PasswordRequest<'_>| {
+            attempts.lock().unwrap().push(request.attempt);
+            ["password", "password2"]
+                .get(request.attempt as usize)
+                .map(|password| Password::new(*password))
+        }
+    });
+
+    let section = parser
+        .parse_section(tp("tests/samples/encrypted/Enc2.one"))
+        .unwrap();
+
+    assert!(section.is_encrypted());
+    assert_eq!(*attempts.lock().unwrap(), [0, 1]);
+}
+
+#[test]
+fn notebook_returns_locked_sections_without_password() {
+    let notebook = Parser::new()
+        .parse_notebook(tp(ENCRYPTED_NOTEBOOK))
+        .unwrap();
+
+    let entries: Vec<_> = notebook
+        .entries()
+        .iter()
+        .map(|entry| match entry {
+            SectionEntry::Section(section) => format!("section {}", section.display_name()),
+            SectionEntry::LockedSection(section) => format!("locked {}", section.display_name()),
+            SectionEntry::SectionGroup(group) => format!("group {}", group.display_name()),
+        })
+        .collect();
+
+    assert_eq!(
+        entries,
+        ["section Not encrypted", "locked Encrypted", "locked Enc2"]
+    );
+}
+
+/// The images and embedded files of the outlines of a section.
+#[derive(Default)]
+struct FileData {
+    images: Vec<Vec<u8>>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl FileData {
+    fn collect(section: &Section) -> Self {
+        let mut data = Self::default();
+        for page in section
+            .page_series()
+            .iter()
+            .flat_map(|series| series.pages())
+        {
+            for outline in page
+                .contents()
+                .iter()
+                .filter_map(|content| content.outline())
+            {
+                data.collect_outline(outline.items());
+            }
+        }
+        data
+    }
+
+    fn collect_outline(&mut self, items: &[OutlineItem]) {
+        for item in items {
+            match item {
+                OutlineItem::Element(element) => self.collect_element(element),
+                OutlineItem::Group(group) => self.collect_outline(group.outlines()),
+            }
+        }
+    }
+
+    fn collect_element(&mut self, element: &OutlineElement) {
+        for content in element.contents() {
+            let mut data = Vec::new();
+            match content {
+                Content::Image(image) => {
+                    image.read().unwrap().read_to_end(&mut data).unwrap();
+                    self.images.push(data);
+                }
+                Content::EmbeddedFile(file) => {
+                    file.read().read_to_end(&mut data).unwrap();
+                    self.files.push((file.filename().to_owned(), data));
+                }
+                _ => {}
+            }
+        }
+        self.collect_outline(element.children());
+    }
 }
 
 #[test]
@@ -349,6 +546,19 @@ fn test_lazy_source_notebook_matches_eager(path: &str) {
     let eager = Parser::new().parse_notebook(tp(&full)).unwrap();
     let lazy = Parser::new_with_fs(LazyFs)
         .parse_notebook(tp(&full))
+        .unwrap();
+    assert_eq!(format!("{:#?}", eager), format!("{:#?}", lazy));
+}
+
+#[test]
+fn test_lazy_source_encrypted_section_matches_eager() {
+    let eager = Parser::new()
+        .with_password("password")
+        .parse_section(tp(ENCRYPTED_SECTION))
+        .unwrap();
+    let lazy = Parser::new_with_fs(LazyFs)
+        .with_password("password")
+        .parse_section(tp(ENCRYPTED_SECTION))
         .unwrap();
     assert_eq!(format!("{:#?}", eager), format!("{:#?}", lazy));
 }

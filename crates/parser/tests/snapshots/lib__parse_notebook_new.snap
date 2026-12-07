@@ -8078,6 +8078,7 @@ Notebook {
                         b: 228,
                     },
                 ),
+                encrypted: false,
                 report: Report {
                     warnings: [],
                 },
@@ -8933,6 +8934,7 @@ Notebook {
                         b: 120,
                     },
                 ),
+                encrypted: false,
                 report: Report {
                     warnings: [],
                 },
@@ -9396,6 +9398,7 @@ Notebook {
                         b: 222,
                     },
                 ),
+                encrypted: false,
                 report: Report {
                     warnings: [],
                 },
