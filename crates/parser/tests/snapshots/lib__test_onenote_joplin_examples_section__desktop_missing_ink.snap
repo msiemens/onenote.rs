@@ -79425,6 +79425,7 @@ Section {
         },
     ],
     color: None,
+    encrypted: false,
     report: Report {
         warnings: [],
     },

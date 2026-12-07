@@ -3,6 +3,9 @@ use crate::errors::ErrorKind;
 use crate::errors::Result;
 use crate::onestore::desktop::ExGuid;
 use crate::onestore::desktop::common::FileChunkReference;
+use crate::onestore::desktop::encryption::EncryptionState;
+use crate::onestore::desktop::encryption::encryption_data::EncryptionData;
+use crate::onestore::desktop::encryption::object_key::ObjectKey;
 use crate::onestore::desktop::file_node::FileNodeDataRef;
 use crate::onestore::desktop::file_structure::FileNodeList;
 use crate::onestore::desktop::parse::{Parse, ParseWithCount};
@@ -22,16 +25,42 @@ where
     fn parse(reader: Reader, data_ref: &FileNodeDataRef) -> Result<Self>;
 }
 
+/// Applies to nodes that declare an object property set, which is encrypted
+/// in password-protected sections.
+pub(crate) trait ParseWithPropertySet
+where
+    Self: Sized,
+{
+    fn parse(
+        reader: Reader,
+        property_set_ref: &FileNodeDataRef,
+        encryption: &EncryptionState,
+    ) -> Result<Self>;
+}
+
+/// Reads the property set that `property_set_ref` points to, decrypting it
+/// with `key` if given.
 pub(crate) fn read_property_set(
     reader: Reader,
     property_set_ref: &FileNodeDataRef,
+    key: Option<&ObjectKey>,
 ) -> Result<ObjectPropSet> {
-    match property_set_ref {
-        FileNodeDataRef::SingleElement(data_ref) => {
-            let mut prop_set_reader = data_ref.resolve_to_reader(reader)?;
-            let prop_set = ObjectPropSet::parse(&mut prop_set_reader)?;
-            Ok(prop_set)
+    let mut prop_set_reader = resolve_property_set(reader, property_set_ref)?;
+    match key {
+        Some(key) => {
+            let object = key.decrypt_object(prop_set_reader.read(prop_set_reader.remaining())?)?;
+            ObjectPropSet::parse(&mut crate::reader::Reader::from_bytes(object))
         }
+        None => ObjectPropSet::parse(&mut prop_set_reader),
+    }
+}
+
+fn resolve_property_set(
+    reader: Reader,
+    property_set_ref: &FileNodeDataRef,
+) -> Result<crate::reader::Reader> {
+    match property_set_ref {
+        FileNodeDataRef::SingleElement(data_ref) => data_ref.resolve_to_reader(reader),
         FileNodeDataRef::ElementList(_) => Err(ErrorKind::MalformedOneStoreData(
             "Expected a single element (reading PropertySet)".into(),
         )
@@ -106,8 +135,25 @@ pub(crate) struct ObjectRefAndId<Id: Parse> {
 }
 
 /// Points to encrypted data. See [\[MS-ONESTORE\] 2.5.19](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-onestore/542f09eb-9db8-4b6a-86e5-2d9a930b41c0).
-#[derive(Debug, Clone, Parse)]
-pub(crate) struct ObjectDataEncryptionKeyV2FNDX {}
+#[derive(Debug, Clone)]
+pub(crate) struct ObjectDataEncryptionKeyV2FNDX {
+    pub(crate) data: EncryptionData,
+}
+
+impl ParseWithRef<'_> for ObjectDataEncryptionKeyV2FNDX {
+    fn parse(reader: Reader, data_ref: &FileNodeDataRef) -> Result<Self> {
+        match data_ref {
+            FileNodeDataRef::SingleElement(data_ref) => Ok(Self {
+                data: EncryptionData::parse(&mut data_ref.resolve_to_reader(reader)?)?,
+            }),
+            other => Err(onestore_parse_error!(
+                "Expected a reference to encryption data, got {:?}",
+                other
+            )
+            .into()),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Parse)]
 #[allow(dead_code)]
@@ -340,10 +386,14 @@ impl<RefSize: Parse> ObjectDeclarationNode for ObjectDeclaration2RefCount<RefSiz
     }
 }
 
-impl<RefSize: Parse> ParseWithRef<'_> for ObjectDeclaration2RefCount<RefSize> {
-    fn parse(reader: Reader, property_set_ref: &FileNodeDataRef) -> Result<Self> {
+impl<RefSize: Parse> ParseWithPropertySet for ObjectDeclaration2RefCount<RefSize> {
+    fn parse(
+        reader: Reader,
+        property_set_ref: &FileNodeDataRef,
+        encryption: &EncryptionState,
+    ) -> Result<Self> {
         Ok(Self {
-            props: read_property_set(reader, property_set_ref)?,
+            props: read_property_set(reader, property_set_ref, encryption.revision_key()?)?,
             body: ObjectDeclaration2Body::parse(reader)?,
             c_ref: RefSize::parse(reader)?,
         })
@@ -382,18 +432,20 @@ pub(crate) struct ObjectGroupStartFND {
     pub(crate) oid: ExGuid,
 }
 
+/// The property set is not read: it is a copy of an object that a revision
+/// declares, and in password-protected sections it is encrypted with a key that
+/// only that revision's object space declares.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub(crate) struct HashedChunkDescriptor<Hash: Parse> {
-    prop_set: ObjectPropSet,
+    prop_set_ref: FileNodeDataRef,
     hash: Hash,
 }
 
 impl<Hash: Parse> ParseWithRef<'_> for HashedChunkDescriptor<Hash> {
     fn parse(reader: Reader, prop_ref: &FileNodeDataRef) -> Result<Self> {
-        let prop_set = read_property_set(reader, prop_ref)?;
         Ok(Self {
-            prop_set,
+            prop_set_ref: prop_ref.clone(),
             hash: Hash::parse(reader)?,
         })
     }
@@ -408,10 +460,17 @@ pub(crate) struct ReadOnlyObjectDeclaration2RefCount<Base> {
     md5_hash: u128,
 }
 
-impl<'a, Base: ParseWithRef<'a>> ParseWithRef<'a> for ReadOnlyObjectDeclaration2RefCount<Base> {
-    fn parse(reader: Reader, prop_ref: &FileNodeDataRef) -> Result<Self> {
+/// The MD5 hash is not verified. In password-protected sections it sometimes
+/// covers the decrypted object and sometimes something else: two sections
+/// store different hashes for byte-identical decrypted objects.
+impl<Base: ParseWithPropertySet> ParseWithPropertySet for ReadOnlyObjectDeclaration2RefCount<Base> {
+    fn parse(
+        reader: Reader,
+        prop_ref: &FileNodeDataRef,
+        encryption: &EncryptionState,
+    ) -> Result<Self> {
         Ok(Self {
-            base: Base::parse(reader, prop_ref)?,
+            base: Base::parse(reader, prop_ref, encryption)?,
             md5_hash: u128::parse(reader)?,
         })
     }
@@ -440,5 +499,66 @@ impl ParseWithCount for UnknownNode {
     fn parse(reader: Reader, size: usize) -> Result<Self> {
         reader.advance(size)?;
         Ok(UnknownNode {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HashedChunkDescriptor2FND, ParseWithRef, read_property_set};
+    use crate::onestore::desktop::encryption::test_data;
+    use crate::onestore::desktop::file_node::FileNodeDataRef;
+    use crate::onestore::desktop::file_node::file_node_chunk_reference::FileNodeChunkReference;
+    use crate::onestore::shared::property::{PropertyId, PropertyValue};
+    use crate::reader::Reader;
+
+    /// An encrypted object with one property and no object IDs.
+    fn encrypted_object() -> Vec<u8> {
+        test_data::encrypted_object(
+            &[0x00, 0x00, 0x00, 0x80], // OID stream header: no IDs, no OSID stream
+            &test_data::PROPERTY_SET,
+        )
+    }
+
+    /// Returns a reader positioned at `node`, which follows `object` in the
+    /// same buffer, and a reference to `object`.
+    fn node_referencing(object: &[u8], node: &[u8]) -> (Reader, FileNodeDataRef) {
+        let mut data = object.to_vec();
+        data.extend_from_slice(node);
+        let mut reader = Reader::new(&data);
+        reader.advance(object.len()).unwrap();
+
+        let mut reference = Vec::new();
+        reference.extend_from_slice(&0u64.to_le_bytes()); // stp
+        reference.extend_from_slice(&(object.len() as u32).to_le_bytes()); // cb
+        let data_ref = FileNodeDataRef::SingleElement(
+            FileNodeChunkReference::parse(&mut Reader::new(&reference), 0, 0).unwrap(),
+        );
+
+        (reader, data_ref)
+    }
+
+    #[test]
+    fn reads_encrypted_property_set() {
+        let (mut reader, data_ref) = node_referencing(&encrypted_object(), &[]);
+
+        let props =
+            read_property_set(&mut reader, &data_ref, Some(&test_data::object_key())).unwrap();
+
+        assert!(props.object_ids().is_empty());
+        assert!(matches!(
+            props.properties().get(PropertyId::new(0x0400_0001)),
+            Some(PropertyValue::Empty)
+        ));
+    }
+
+    /// Hashed chunk descriptors precede the revisions, so no key is known yet
+    /// when they are parsed.
+    #[test]
+    fn hashed_chunk_descriptor_does_not_read_its_property_set() {
+        let (mut reader, data_ref) = node_referencing(&encrypted_object(), &[0; 16]);
+
+        let node = HashedChunkDescriptor2FND::parse(&mut reader, &data_ref);
+
+        assert!(node.is_ok());
     }
 }

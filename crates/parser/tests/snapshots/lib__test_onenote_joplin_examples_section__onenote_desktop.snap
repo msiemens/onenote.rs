@@ -8613,6 +8613,7 @@ Section {
             b: 228,
         },
     ),
+    encrypted: false,
     report: Report {
         warnings: [],
     },

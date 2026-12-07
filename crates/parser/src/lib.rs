@@ -23,6 +23,34 @@
 //! # }
 //! ```
 //!
+//! # Password-protected sections
+//!
+//! Sections that OneNote protects with a password are parsed only when the
+//! password is supplied, through a [`encryption::PasswordProvider`] that the
+//! parser asks when it finds such a section:
+//!
+//! ```no_run
+//! use onenote_parser::Parser;
+//! use onenote_parser::encryption::{Password, PasswordRequest};
+//! use typed_path::TypedPath;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let parser = Parser::new().with_password_provider(|request: &PasswordRequest<'_>| {
+//!     // Return `None` to give up, e.g. after three incorrect passwords.
+//!     (request.attempt < 3).then(|| Password::new("secret"))
+//! });
+//! let notebook = parser.parse_notebook(TypedPath::derive("My Notebook.onetoc2"))?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Without the password, [`Parser::parse_section`] fails with
+//! [`PasswordRequired`](errors::ErrorKind::PasswordRequired) or
+//! [`IncorrectPassword`](errors::ErrorKind::IncorrectPassword), and
+//! [`Parser::parse_notebook`] returns the section as a
+//! [`section::SectionEntry::LockedSection`]. Only the AES agile encryption
+//! that OneNote desktop writes is supported.
+//!
 //! # Features
 //!
 //! - `native-fs` (default): Enables the [`fs::NativeFs`] implementation
@@ -55,7 +83,8 @@
 //! # Error handling
 //!
 //! Most fallible APIs return [`errors::Result`], which wraps an [`errors::Error`]
-//! containing an error kind. You can format the error for user-facing messages
+//! containing an error kind, available through [`errors::Error::kind`]. You
+//! can format the error for user-facing messages
 //! and (with the `backtrace` feature enabled) access the captured backtrace via
 //! `std::error::Error::backtrace()`.
 //!
@@ -172,6 +201,7 @@
 mod macros;
 
 mod debug;
+pub mod encryption;
 pub mod errors;
 pub mod fs;
 mod fsshttpb;
@@ -201,7 +231,7 @@ pub mod notebook {
 
 /// The data that represents a OneNote section.
 pub mod section {
-    pub use crate::onenote::section::{Section, SectionEntry, SectionGroup};
+    pub use crate::onenote::section::{LockedSection, Section, SectionEntry, SectionGroup};
 }
 
 /// The data that represents a OneNote page.

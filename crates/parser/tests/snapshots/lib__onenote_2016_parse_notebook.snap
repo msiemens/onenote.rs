@@ -773,6 +773,7 @@ Section {
             b: 153,
         },
     ),
+    encrypted: false,
     report: Report {
         warnings: [],
     },

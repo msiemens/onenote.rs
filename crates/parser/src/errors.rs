@@ -24,6 +24,13 @@ pub struct Error {
     backtrace: Backtrace,
 }
 
+impl Error {
+    /// The kind of error that occurred.
+    pub fn kind(&self) -> &ErrorKind {
+        &self.kind
+    }
+}
+
 impl From<ErrorKind> for Error {
     #[cfg(feature = "backtrace")]
     fn from(kind: ErrorKind) -> Self {
@@ -143,6 +150,23 @@ pub enum ErrorKind {
     Utf16MissingNull {
         #[from]
         err: widestring::error::MissingNulTerminator,
+    },
+
+    /// The section is password protected and no password was available.
+    #[error("Section is password protected: {file}")]
+    PasswordRequired { file: String },
+
+    /// The section is password protected and every password supplied for it
+    /// was incorrect.
+    #[error("Incorrect password for section: {file}")]
+    IncorrectPassword { file: String },
+
+    /// The section is password protected with an encryption scheme that the
+    /// parser does not support.
+    #[error("Unsupported encryption in {file}: {reason}")]
+    UnsupportedEncryption {
+        file: String,
+        reason: Cow<'static, str>,
     },
 
     /// A filesystem path was missing required components.

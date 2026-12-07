@@ -37,7 +37,9 @@ impl Notebook {
     ///
     /// Currently captures one warning per section that failed to parse; the
     /// failing section is omitted from [`Notebook::entries`] rather than
-    /// aborting the entire notebook.
+    /// aborting the entire notebook. Password-protected sections that could
+    /// not be unlocked are not failures: they are returned as
+    /// [`SectionEntry::LockedSection`](crate::section::SectionEntry::LockedSection).
     pub fn report(&self) -> &Report {
         &self.report
     }

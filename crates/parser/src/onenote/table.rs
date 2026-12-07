@@ -257,6 +257,7 @@ mod tests {
     use crate::onenote::parse_store_auto;
     use crate::onenote::section::{Section, parse_section};
     use crate::onenote::test_support::parser_context;
+    use crate::onestore::desktop::encryption::EncryptionState;
     use crate::onestore::shared::compact_id::CompactId;
     use crate::onestore::shared::object_prop_set::ObjectPropSet;
     use crate::onestore::shared::prop_set::PropertySet;
@@ -462,7 +463,7 @@ mod tests {
         );
         let data = std::fs::read(path).unwrap();
         let source: Arc<dyn FileSource> = Arc::new(BytesSource::new(Bytes::copy_from_slice(&data)));
-        let parsed = parse_store_auto(source).unwrap();
+        let parsed = parse_store_auto(source, EncryptionState::default()).unwrap();
         let inner = parsed.as_onestore();
 
         let plain = parse_section(inner, "checkboxes_and_unicode.one".into()).unwrap();

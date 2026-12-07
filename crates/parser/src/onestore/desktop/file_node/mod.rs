@@ -38,7 +38,8 @@ use crate::onestore::desktop::file_node::shared::{
     DataSignatureGroupDefinitionFND, FileDataStoreListReferenceFND,
     FileDataStoreObjectReferenceFND, HashedChunkDescriptor2FND, ObjectDataEncryptionKeyV2FNDX,
     ObjectGroupListReferenceFND, ObjectGroupStartFND, ObjectInfoDependencyOverridesFND,
-    ParseWithRef, RevisionRoleAndContextDeclarationFND, RevisionRoleDeclarationFND, UnknownNode,
+    ParseWithPropertySet, ParseWithRef, RevisionRoleAndContextDeclarationFND,
+    RevisionRoleDeclarationFND, UnknownNode,
 };
 use crate::onestore::desktop::file_structure::{FileNodeList, ParseContext};
 use crate::onestore::desktop::parse::{Parse, ParseWithCount};
@@ -182,16 +183,16 @@ impl FileNode {
             0x026 => FileNodeData::GlobalIdTableEntry3FNDX(GlobalIdTableEntry3FNDX::parse(reader)?),
             0x028 => FileNodeData::GlobalIdTableEndFNDX,
             0x02D => FileNodeData::ObjectDeclarationWithRefCountFNDX(
-                ObjectDeclarationWithRefCountFNDX::parse(reader, &data_ref)?,
+                ObjectDeclarationWithRefCountFNDX::parse(reader, &data_ref, &context.encryption)?,
             ),
             0x02E => FileNodeData::ObjectDeclarationWithRefCount2FNDX(
-                ObjectDeclarationWithRefCount2FNDX::parse(reader, &data_ref)?,
+                ObjectDeclarationWithRefCount2FNDX::parse(reader, &data_ref, &context.encryption)?,
             ),
             0x041 => FileNodeData::ObjectRevisionWithRefCountFNDX(
-                ObjectRevisionWithRefCountFNDX::parse(reader, &data_ref)?,
+                ObjectRevisionWithRefCountFNDX::parse(reader, &data_ref, &context.encryption)?,
             ),
             0x042 => FileNodeData::ObjectRevisionWithRefCount2FNDX(
-                ObjectRevisionWithRefCount2FNDX::parse(reader, &data_ref)?,
+                ObjectRevisionWithRefCount2FNDX::parse(reader, &data_ref, &context.encryption)?,
             ),
             0x059 => {
                 FileNodeData::RootObjectReference2FNDX(RootObjectReference2FNDX::parse(reader)?)
@@ -210,7 +211,7 @@ impl FileNode {
                 ObjectDeclarationFileData3LargeRefCountFND::parse(reader)?,
             ),
             0x07C => FileNodeData::ObjectDataEncryptionKeyV2FNDX(
-                ObjectDataEncryptionKeyV2FNDX::parse(reader)?,
+                ObjectDataEncryptionKeyV2FNDX::parse(reader, &data_ref)?,
             ),
             0x084 => FileNodeData::ObjectInfoDependencyOverridesFND(
                 ObjectInfoDependencyOverridesFND::parse(reader, &data_ref)?,
@@ -225,10 +226,10 @@ impl FileNode {
                 FileDataStoreObjectReferenceFND::parse(reader, &data_ref)?,
             ),
             0x0A4 => FileNodeData::ObjectDeclaration2RefCountFND(
-                ObjectDeclaration2RefCountFND::parse(reader, &data_ref)?,
+                ObjectDeclaration2RefCountFND::parse(reader, &data_ref, &context.encryption)?,
             ),
             0x0A5 => FileNodeData::ObjectDeclaration2LargeRefCountFND(
-                ObjectDeclaration2LargeRefCountFND::parse(reader, &data_ref)?,
+                ObjectDeclaration2LargeRefCountFND::parse(reader, &data_ref, &context.encryption)?,
             ),
             0x0B0 => FileNodeData::ObjectGroupListReferenceFND(ObjectGroupListReferenceFND::parse(
                 reader, &data_ref,
@@ -239,10 +240,18 @@ impl FileNode {
                 reader, &data_ref,
             )?),
             0x0C4 => FileNodeData::ReadOnlyObjectDeclaration2RefCountFND(
-                ReadOnlyObjectDeclaration2RefCountFND::parse(reader, &data_ref)?,
+                ReadOnlyObjectDeclaration2RefCountFND::parse(
+                    reader,
+                    &data_ref,
+                    &context.encryption,
+                )?,
             ),
             0x0C5 => FileNodeData::ReadOnlyObjectDeclaration2LargeRefCountFND(
-                ReadOnlyObjectDeclaration2LargeRefCountFND::parse(reader, &data_ref)?,
+                ReadOnlyObjectDeclaration2LargeRefCountFND::parse(
+                    reader,
+                    &data_ref,
+                    &context.encryption,
+                )?,
             ),
             0x0FF => FileNodeData::ChunkTerminatorFND,
             0 => FileNodeData::Null,
@@ -264,6 +273,8 @@ impl FileNode {
                 FileNodeData::UnknownNode(UnknownNode::parse(reader, remaining_size)?)
             }
         };
+
+        context.encryption.update(&fnd)?;
 
         let remaining_2 = reader.remaining();
         let actual_size = remaining_0.saturating_sub(remaining_2);

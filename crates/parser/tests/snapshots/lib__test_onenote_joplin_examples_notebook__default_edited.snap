@@ -6540,6 +6540,7 @@ Notebook {
                         b: 105,
                     },
                 ),
+                encrypted: false,
                 report: Report {
                     warnings: [],
                 },

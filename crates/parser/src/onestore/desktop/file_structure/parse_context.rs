@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::errors::{ErrorKind, Result};
+use crate::onestore::desktop::encryption::EncryptionState;
 use crate::onestore::desktop::file_structure::{
     TransactionLogFragment, file_node_list_fragment::FileNodeListHeader,
 };
@@ -25,11 +26,21 @@ pub(crate) struct ParseContext {
 
     /// Nesting depth of the file node list being parsed.
     list_depth: u32,
+
+    pub(crate) encryption: EncryptionState,
 }
 
 impl ParseContext {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn with_encryption(encryption: EncryptionState) -> Self {
+        Self {
+            encryption,
+            ..Self::default()
+        }
     }
 
     /// Record that the file node list fragment at `location` is being parsed.

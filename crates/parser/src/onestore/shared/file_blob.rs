@@ -48,8 +48,13 @@ impl FileBlob {
     }
 
     /// Construct a `FileBlob` from a stand-alone [`Bytes`] buffer (e.g.
-    /// FSSHTTPB wire data that was decoded from the network rather than
-    /// pulled from a file).
+    /// file data that was decrypted rather than pulled from a file).
+    pub(crate) fn from_bytes(bytes: Bytes) -> Self {
+        let size = bytes.len() as u64;
+        Self::from_source(Arc::new(BytesSource::new(bytes)), 0, size)
+    }
+
+    /// An empty, available blob.
     pub(crate) fn empty() -> Self {
         Self {
             source: Arc::new(BytesSource::new(Bytes::new())),

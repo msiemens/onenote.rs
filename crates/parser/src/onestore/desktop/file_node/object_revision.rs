@@ -1,6 +1,7 @@
 use crate::Reader;
+use crate::onestore::desktop::encryption::EncryptionState;
 use crate::onestore::desktop::file_node::FileNodeDataRef;
-use crate::onestore::desktop::file_node::shared::{ParseWithRef, read_property_set};
+use crate::onestore::desktop::file_node::shared::{ParseWithPropertySet, read_property_set};
 use crate::onestore::shared::compact_id::CompactId;
 use crate::onestore::shared::object_prop_set::ObjectPropSet;
 
@@ -24,9 +25,13 @@ impl ObjectRevisionWithRefCountFNDX {
     }
 }
 
-impl ParseWithRef<'_> for ObjectRevisionWithRefCountFNDX {
-    fn parse(reader: Reader, data_ref: &FileNodeDataRef) -> crate::errors::Result<Self> {
-        let property_set = read_property_set(reader, data_ref)?;
+impl ParseWithPropertySet for ObjectRevisionWithRefCountFNDX {
+    fn parse(
+        reader: Reader,
+        data_ref: &FileNodeDataRef,
+        encryption: &EncryptionState,
+    ) -> crate::errors::Result<Self> {
+        let property_set = read_property_set(reader, data_ref, encryption.revision_key()?)?;
         let oid = CompactId::parse(reader)?;
         let metadata = reader.get_u8()?;
         Ok(Self {
@@ -59,9 +64,13 @@ impl ObjectRevisionWithRefCount2FNDX {
     }
 }
 
-impl ParseWithRef<'_> for ObjectRevisionWithRefCount2FNDX {
-    fn parse(reader: Reader, data_ref: &FileNodeDataRef) -> crate::errors::Result<Self> {
-        let property_set = read_property_set(reader, data_ref)?;
+impl ParseWithPropertySet for ObjectRevisionWithRefCount2FNDX {
+    fn parse(
+        reader: Reader,
+        data_ref: &FileNodeDataRef,
+        encryption: &EncryptionState,
+    ) -> crate::errors::Result<Self> {
+        let property_set = read_property_set(reader, data_ref, encryption.revision_key()?)?;
         let oid = CompactId::parse(reader)?;
         let metadata = reader.get_u32()?;
         Ok(Self {
