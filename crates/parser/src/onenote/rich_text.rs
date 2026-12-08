@@ -634,6 +634,8 @@ fn parse_embedded_ink_data(
             bounding_box: bb,
             offset_horizontal: data.offset_horiz,
             offset_vertical: data.offset_vert,
+            scaling_x: None,
+            scaling_y: None,
         },
         bounding_box: display_bb,
     };

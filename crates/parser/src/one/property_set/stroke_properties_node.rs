@@ -5,9 +5,8 @@ use crate::one::property_set::{PropertySetId, assert_property_set};
 use crate::onestore::Object;
 
 /// An ink stroke's properties.
-#[allow(dead_code)]
 pub(crate) struct Data {
-    pub(crate) aliased: bool,
+    pub(crate) antialiased: bool,
     pub(crate) fit_to_curve: bool,
     pub(crate) ignore_pressure: bool,
     pub(crate) pen_tip: Option<u8>,
@@ -22,7 +21,7 @@ pub(crate) struct Data {
 pub(crate) fn parse(object: &Object) -> Result<Data> {
     assert_property_set(object, PropertySetId::StrokePropertiesNode)?;
 
-    let aliased = simple::parse_bool(PropertyType::InkAntialised, object)?.unwrap_or_default();
+    let antialiased = simple::parse_bool(PropertyType::InkAntialised, object)?.unwrap_or_default();
     let fit_to_curve = simple::parse_bool(PropertyType::InkFitToCurve, object)?.unwrap_or_default();
     let ignore_pressure =
         simple::parse_bool(PropertyType::InkIgnorePressure, object)?.unwrap_or_default();
@@ -39,7 +38,7 @@ pub(crate) fn parse(object: &Object) -> Result<Data> {
     let dimensions = InkDimension::parse(PropertyType::InkDimensions, object)?;
 
     Ok(Data {
-        aliased,
+        antialiased,
         fit_to_curve,
         ignore_pressure,
         pen_tip,
