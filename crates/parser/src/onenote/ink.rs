@@ -452,14 +452,12 @@ fn parse_ink_path(
             ErrorKind::MalformedOneNoteData("ink stroke properties has no y dimension".into())
         })?;
 
-    // Look for pressure dimension (OneNote or standard Tablet PC pressure GUID)
-    let pressure_dim = props.dimensions.iter().enumerate().find(|(i, d)| {
-        *i != idx_x
-            && *i != idx_y
-            && (d.id == guid!("7307502d-f9f4-4e18-b3f2-2ce1b1a3610c")
-                || d.id == guid!("73830477-6756-4c49-9dc5-3078414b25df")
-                || (d.limit_lower == 0 && d.limit_upper > 0))
-    });
+    // The ISF NormalPressure dimension.
+    let pressure_dim = props
+        .dimensions
+        .iter()
+        .enumerate()
+        .find(|(_, d)| d.id == guid!("7307502d-f9f4-4e18-b3f2-2ce1b1a3610c"));
 
     // Find dimensions data. The path stores all values of one dimension
     // after another, in the order of `props.dimensions`.
@@ -483,18 +481,17 @@ fn parse_ink_path(
     let scale_x = scale_x.unwrap_or(1.0);
     let scale_y = scale_y.unwrap_or(1.0);
 
-    let max_p = pressure_dim
-        .map(|(_, d)| d.limit_upper.saturating_sub(d.limit_lower).max(1) as f32)
-        .unwrap_or(32767.0);
-
     let mut curr_p: i64 = 0;
     let mut path = Vec::with_capacity(x.len());
 
     for (i, (x, y)) in x.iter().zip(y).enumerate() {
-        let pressure = p.and_then(|p| p.get(i)).map(|delta| {
-            curr_p = curr_p.saturating_add(*delta);
-            (curr_p as f32 / max_p).clamp(0.0, 1.0)
-        });
+        let mut pressure = None;
+        if let (Some(delta), Some((_, dim))) = (p.and_then(|p| p.get(i)), pressure_dim) {
+            curr_p = curr_p.checked_add(*delta).ok_or_else(|| {
+                ErrorKind::MalformedOneNoteData("ink stroke pressure overflows".into())
+            })?;
+            pressure = normalize_pressure(curr_p, dim.limit_lower, dim.limit_upper);
+        }
 
         path.push(InkPoint {
             x: scale_x * *x as f32,
@@ -506,11 +503,23 @@ fn parse_ink_path(
     Ok(path)
 }
 
+/// Maps an absolute pressure value from `lower..=upper` to `0.0..=1.0`.
+fn normalize_pressure(value: i64, lower: i32, upper: i32) -> Option<f32> {
+    let range = i64::from(upper).checked_sub(i64::from(lower))?;
+    if range <= 0 {
+        return None;
+    }
+    let offset = value.saturating_sub(i64::from(lower));
+
+    Some((offset as f32 / range as f32).clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::one::property::ink_dimensions::InkDimension;
     use crate::one::property_set::stroke_properties_node::Data;
+    use crate::shared::guid::Guid;
 
     /// A synthetic stroke-properties node carrying exactly the two well-known
     /// ISF dimension records the parser looks up (X first, then Y).
@@ -608,32 +617,74 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parses_delta_encoded_pressure_dimension() {
-        let mut props = stroke_properties();
-        props.ignore_pressure = true;
-        props.dimensions.push(InkDimension {
-            id: guid!("73830477-6756-4c49-9dc5-3078414b25df"),
-            limit_lower: 0,
-            limit_upper: 1000,
-        });
-        let data = vec![10, 5, 5, 20, 5, 5, 250, 250, -100];
-        let path = parse_ink_path(data, &props, None, None).expect("parses");
-        let stroke = InkStroke {
-            path,
-            pen_tip: None,
-            transparency: None,
-            height: 0.0,
-            width: 0.0,
-            color: None,
-            recognized_word: None,
-            ignore_pressure: props.ignore_pressure,
-        };
+    const NORMAL_PRESSURE: Guid = guid!("7307502d-f9f4-4e18-b3f2-2ce1b1a3610c");
 
-        assert!(stroke.ignore_pressure());
-        assert_eq!(stroke.path()[0].pressure(), Some(0.25));
-        assert_eq!(stroke.path()[1].pressure(), Some(0.5));
-        assert_eq!(stroke.path()[2].pressure(), Some(0.4));
-        assert_eq!(stroke.absolute_path()[1].pressure(), Some(0.5));
+    fn dimension(id: Guid, limit_lower: i32, limit_upper: i32) -> InkDimension {
+        InkDimension {
+            id,
+            limit_lower,
+            limit_upper,
+        }
+    }
+
+    /// X, Y and pressure, three points each: x = [0, 1, 1], y = [0, 1, 1],
+    /// followed by the given pressure deltas.
+    fn pressure_path(lower: i32, upper: i32, pressure: [i64; 3]) -> Result<Vec<InkPoint>> {
+        let mut props = stroke_properties();
+        props
+            .dimensions
+            .push(dimension(NORMAL_PRESSURE, lower, upper));
+        let mut data = vec![0, 1, 1, 0, 1, 1];
+        data.extend(pressure);
+        parse_ink_path(data, &props, None, None)
+    }
+
+    fn pressures(path: &[InkPoint]) -> Vec<Option<f32>> {
+        path.iter().map(InkPoint::pressure).collect()
+    }
+
+    #[test]
+    fn parses_three_dimensions() {
+        let path = pressure_path(100, 1100, [600, 100, -200]).expect("parses");
+
+        assert_eq!(pressures(&path), [Some(0.5), Some(0.6), Some(0.4)]);
+    }
+
+    #[test]
+    fn degenerate_pressure_limits() {
+        let equal = pressure_path(500, 500, [600, 100, -200]).expect("parses");
+        let inverted = pressure_path(1000, 0, [600, 100, -200]).expect("parses");
+
+        assert_eq!(pressures(&equal), [None, None, None]);
+        assert_eq!(pressures(&inverted), [None, None, None]);
+    }
+
+    #[test]
+    fn pressure_overflow_is_an_error() {
+        let error = pressure_path(0, 1000, [i64::MAX, 1, 0])
+            .expect_err("overflow is rejected")
+            .to_string();
+
+        assert!(error.contains("Malformed OneNote data"), "{error}");
+    }
+
+    #[test]
+    fn unknown_extra_dimension_is_exposed() {
+        let mut props = stroke_properties();
+        props.dimensions.push(dimension(NORMAL_PRESSURE, 0, 1000));
+        props.dimensions.push(dimension(
+            guid!("82dec5c7-f6ba-4906-894f-66d68dfc456c"),
+            0,
+            1000,
+        ));
+        let data = vec![0, 1, 1, 0, 1, 1, 500, 0, 0, 10, 20, -5];
+        let path = parse_ink_path(data.clone(), &props, None, None).expect("parses");
+        assert_eq!(pressures(&path), [Some(0.5), Some(0.5), Some(0.5)]);
+
+        // Without the pressure GUID, a dimension with a 0-based range is not pressure.
+        props.dimensions.remove(2);
+        let data = vec![0, 1, 1, 0, 1, 1, 10, 20, -5];
+        let path = parse_ink_path(data, &props, None, None).expect("parses");
+        assert_eq!(pressures(&path), [None, None, None]);
     }
 }
