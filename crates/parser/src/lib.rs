@@ -206,7 +206,7 @@ pub mod section {
 
 /// The data that represents a OneNote page.
 pub mod page {
-    pub use crate::onenote::page::{Page, Title};
+    pub use crate::onenote::page::{Page, PageBackground, RuleLineKind, RuleLines, Title};
     pub use crate::onenote::page_content::PageContent;
     pub use crate::onenote::page_series::PageSeries;
 }

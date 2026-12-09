@@ -4,6 +4,8 @@ use onenote_parser::Parser;
 use onenote_parser::contents::{Content, OutlineElement, OutlineItem, TextHyperlink};
 use onenote_parser::fs::native_fs::NativeFs;
 use onenote_parser::fs::{FileSource, FileSystem};
+use onenote_parser::page::{RuleLineKind, RuleLines};
+use onenote_parser::property::common::{Color, ColorRef};
 use onenote_parser::section::SectionEntry;
 use std::io;
 use std::sync::Arc;
@@ -351,4 +353,115 @@ fn test_lazy_source_notebook_matches_eager(path: &str) {
         .parse_notebook(tp(&full))
         .unwrap();
     assert_eq!(format!("{:#?}", eager), format!("{:#?}", lazy));
+}
+
+#[test]
+fn test_parse_section_page_backgrounds() {
+    let path = tp("tests/samples/page-backgrounds.one");
+
+    let parser = Parser::new();
+    assert_debug_snapshot!(parser.parse_section(path).unwrap());
+}
+
+/// A line set as OneNote's `GetPageContent` XML reports it: spacing in points
+/// and the colour as `#RRGGBB`.
+type Lines = Option<(f32, &'static str)>;
+
+/// (title, page colour, horizontal lines, vertical grid lines, margin line colour)
+type Expected = (
+    &'static str,
+    Option<&'static str>,
+    Lines,
+    Lines,
+    Option<&'static str>,
+);
+
+fn hex(color: Color) -> String {
+    assert_eq!(color.alpha(), 0xff);
+    format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
+}
+
+fn lines_of(lines: Option<&RuleLines>, kind: RuleLineKind) -> Option<(f32, String)> {
+    let lines = lines.filter(|lines| lines.kind() == kind)?;
+    // Spacing is stored in half-inch increments.
+    Some((lines.spacing().unwrap() * 36.0, hex(lines.color().unwrap())))
+}
+
+/// The expected values are OneNote's own `PageSettings` for each page of the
+/// sample, read with the OneNote COM API (`GetPageContent`).
+#[test]
+fn test_page_backgrounds_match_onenote() {
+    let section = Parser::new()
+        .parse_section(tp("tests/samples/page-backgrounds.one"))
+        .unwrap();
+    let pages: Vec<_> = section
+        .page_series()
+        .iter()
+        .flat_map(|series| series.pages())
+        .collect();
+    assert_eq!(pages.len(), 16);
+
+    const BLUE: &str = "#CAEBFD";
+    const RED: &str = "#FF5050";
+    #[rustfmt::skip]
+    let expected: [Expected; 16] = [
+        ("01 none", None, None, None, None),
+        ("02 rule lines size 1 (13.43 pt)", None, Some((13.427715, BLUE)), None, Some(RED)),
+        ("03 rule lines size 2 (23.76 pt)", None, Some((23.76, BLUE)), None, Some(RED)),
+        ("04 rule lines size 3 (33.12 pt)", None, Some((33.12, BLUE)), None, Some(RED)),
+        ("05 rule lines size 4 (46.80 pt)", None, Some((46.8, BLUE)), None, Some(RED)),
+        ("06 grid size 1 (12 pt)", None, Some((12.0, BLUE)), Some((12.0, BLUE)), None),
+        ("07 grid size 2 (1 cm)", None, Some((28.3464, BLUE)), Some((28.3464, BLUE)), None),
+        ("08 grid size 3 (1.5 cm)", None, Some((42.5196, BLUE)), Some((42.5196, BLUE)), None),
+        ("09 grid size 4 (2 cm)", None, Some((56.6928, BLUE)), Some((56.6928, BLUE)), None),
+        ("10 rule lines size 2 without margin line", None, Some((23.76, BLUE)), None, None),
+        ("11 rule lines size 2 green lines, blue margin", None, Some((23.76, "#00B050")), None, Some("#0070C0")),
+        ("12 grid size 2 red lines", None, Some((28.3464, "#FF0000")), Some((28.3464, "#FF0000")), None),
+        ("13 page colour yellow, no lines", Some("#FFF2CC"), None, None, None),
+        ("14 page colour blue, rule lines size 2", Some("#DEEBF7"), Some((23.76, BLUE)), None, Some(RED)),
+        ("15 A4 paper size, grid size 2", None, Some((28.3464, BLUE)), Some((28.3464, BLUE)), None),
+        ("16 rule lines size 2 with ink", None, Some((23.76, BLUE)), None, Some(RED)),
+    ];
+
+    for (page, (title, color, horizontal, vertical, margin)) in pages.iter().zip(expected) {
+        assert_eq!(page.title_text(), Some(title));
+        let background = page.background();
+        let actual_color = background
+            .and_then(|bg| bg.color())
+            .map(|color| match color {
+                ColorRef::Manual { r, g, b } => format!("#{r:02X}{g:02X}{b:02X}"),
+                ColorRef::Auto => "automatic".to_owned(),
+            });
+        let actual_horizontal = lines_of(
+            background.and_then(|bg| bg.horizontal()),
+            RuleLineKind::Lines,
+        );
+        let actual_vertical =
+            lines_of(background.and_then(|bg| bg.vertical()), RuleLineKind::Lines);
+        let actual_margin = background
+            .and_then(|bg| bg.vertical())
+            .filter(|lines| lines.kind() == RuleLineKind::Margin)
+            .map(|lines| hex(lines.color().unwrap()));
+
+        let close = |actual: &Option<(f32, String)>, expected: Lines| match (actual, expected) {
+            (Some((a, ac)), Some((e, ec))) => (a - e).abs() < 0.001 && ac == ec,
+            (None, None) => true,
+            _ => false,
+        };
+        assert_eq!(actual_color.as_deref(), color, "{title}: page colour");
+        assert!(
+            close(&actual_horizontal, horizontal),
+            "{title}: horizontal {actual_horizontal:?} != {horizontal:?}"
+        );
+        assert!(
+            close(&actual_vertical, vertical),
+            "{title}: vertical {actual_vertical:?} != {vertical:?}"
+        );
+        assert_eq!(actual_margin.as_deref(), margin, "{title}: margin line");
+        assert_eq!(
+            background.is_none(),
+            color.is_none() && horizontal.is_none(),
+            "{title}: background presence"
+        );
+    }
 }

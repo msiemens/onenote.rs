@@ -56,4 +56,19 @@ impl Color {
             b,
         }))
     }
+
+    /// Parse a color stored as a `0xAARRGGBB` value (undocumented properties
+    /// such as the rule line colors use this layout instead of [MS-ONE] 2.2.7).
+    pub(crate) fn parse_argb(prop_type: PropertyType, object: &Object) -> Result<Option<Color>> {
+        let value = match object.props.get(prop_type) {
+            Some(value) => value
+                .to_u32()
+                .ok_or_else(|| ErrorKind::MalformedOneNoteFileData("color is not a u32".into()))?,
+            None => return Ok(None),
+        };
+
+        let [b, g, r, alpha] = value.to_le_bytes();
+
+        Ok(Some(Color { alpha, r, g, b }))
+    }
 }

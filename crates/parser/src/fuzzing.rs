@@ -178,6 +178,9 @@ all_variants!(PROPERTY_TYPES: PropertyType {
     MathInlineObjectChar, MathInlineObjectChar1, MathInlineObjectChar2,
     PageRecognizedTextContainer, RecognizedTextChildNodes, RecognizedText,
     RecognizedTextLanguageId, RecognizedTextStrokeReferences,
+    PageBackgroundColor, RuleLinesHorizontalKind, RuleLinesHorizontalSpacing,
+    RuleLinesHorizontalColor, RuleLinesVerticalKind, RuleLinesVerticalSpacing,
+    RuleLinesVerticalColor,
 });
 
 /// Decode `data` into object spaces and parse them as a section and as a

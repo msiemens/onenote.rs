@@ -1,7 +1,10 @@
 use crate::contents::RichText;
 use crate::errors::{ErrorKind, Result};
 use crate::fsshttpb::data::exguid::ExGuid;
+use crate::one::property::color::Color;
+use crate::one::property::color_ref::ColorRef;
 use crate::one::property::layout_alignment::LayoutAlignment;
+use crate::one::property_set::page_node::RuleLinesData;
 use crate::one::property_set::{page_manifest_node, page_metadata, page_node, title_node};
 use crate::onenote::ParserContext;
 use crate::onenote::ink_recognition::{InkRecognition, parse_ink_recognition};
@@ -26,6 +29,7 @@ pub struct Page {
     updated_at: Option<time::UtcDateTime>,
     author: Option<String>,
     height: Option<f32>,
+    background: Option<PageBackground>,
     contents: Vec<PageContent>,
     ink_recognition: Option<InkRecognition>,
 }
@@ -80,6 +84,11 @@ impl Page {
         self.height
     }
 
+    /// The page's background color and rule lines, or `None` for a plain page.
+    pub fn background(&self) -> Option<&PageBackground> {
+        self.background.as_ref()
+    }
+
     /// The page contents.
     pub fn contents(&self) -> &[PageContent] {
         &self.contents
@@ -98,6 +107,93 @@ impl Page {
     /// This is calculated using a heuristic similar to the one OneNote uses.
     pub fn title_text(&self) -> Option<&str> {
         self.title_text.as_deref()
+    }
+}
+
+/// A page's background: its color and rule lines.
+///
+/// These properties are not part of \[MS-ONE\]. Their meaning was verified
+/// against the `PageSettings` that OneNote's COM API (`GetPageContent`)
+/// reports for the same pages.
+#[derive(Clone, Debug)]
+pub struct PageBackground {
+    color: Option<ColorRef>,
+    horizontal: Option<RuleLines>,
+    vertical: Option<RuleLines>,
+}
+
+impl PageBackground {
+    /// The page color, if it is not the default ("automatic").
+    pub fn color(&self) -> Option<ColorRef> {
+        self.color
+    }
+
+    /// The horizontal rule lines, present on ruled and grid pages.
+    pub fn horizontal(&self) -> Option<&RuleLines> {
+        self.horizontal.as_ref()
+    }
+
+    /// The vertical lines: the lines of a grid ([`RuleLineKind::Lines`]) or
+    /// the single margin line of ruled paper ([`RuleLineKind::Margin`]).
+    pub fn vertical(&self) -> Option<&RuleLines> {
+        self.vertical.as_ref()
+    }
+}
+
+/// One direction of a page's rule lines.
+#[derive(Clone, Debug)]
+pub struct RuleLines {
+    kind: RuleLineKind,
+    spacing: Option<f32>,
+    color: Option<Color>,
+}
+
+impl RuleLines {
+    fn from_data(data: RuleLinesData) -> RuleLines {
+        RuleLines {
+            kind: data.kind.into(),
+            spacing: data.spacing,
+            color: data.color,
+        }
+    }
+
+    /// What these lines are.
+    pub fn kind(&self) -> RuleLineKind {
+        self.kind
+    }
+
+    /// The distance between two lines in half-inch increments.
+    ///
+    /// For [`RuleLineKind::Margin`] the stored value has no visible effect in
+    /// OneNote.
+    pub fn spacing(&self) -> Option<f32> {
+        self.spacing
+    }
+
+    /// The line color.
+    pub fn color(&self) -> Option<Color> {
+        self.color
+    }
+}
+
+/// The kind of a page's rule lines.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RuleLineKind {
+    /// Parallel lines `spacing` apart.
+    Lines,
+    /// The margin line of ruled paper (vertical only).
+    Margin,
+    /// A value not seen in OneNote files so far.
+    Unknown(u32),
+}
+
+impl From<u32> for RuleLineKind {
+    fn from(value: u32) -> Self {
+        match value {
+            1 => RuleLineKind::Lines,
+            3 => RuleLineKind::Margin,
+            other => RuleLineKind::Unknown(other),
+        }
     }
 }
 
@@ -216,6 +312,17 @@ pub(crate) fn parse_page(
     });
     let updated_at = data.last_modified.map(|time| time.into());
 
+    let horizontal = data.rule_lines_horizontal.map(RuleLines::from_data);
+    let vertical = data.rule_lines_vertical.map(RuleLines::from_data);
+    let background = (data.background_color.is_some()
+        || horizontal.is_some()
+        || vertical.is_some())
+    .then_some(PageBackground {
+        color: data.background_color,
+        horizontal,
+        vertical,
+    });
+
     Ok(Page {
         link_target_id,
         title,
@@ -231,6 +338,7 @@ pub(crate) fn parse_page(
         updated_at,
         author: data.author.map(|author| author.into_value()),
         height: data.page_height,
+        background,
         contents,
         ink_recognition,
     })
@@ -368,7 +476,7 @@ fn remove_hyperlink(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{remove_hyperlink, visible_text};
+    use super::{RuleLineKind, remove_hyperlink, visible_text};
     use crate::contents::RichText;
     use crate::onenote::rich_text::ParagraphStyling;
 
@@ -432,5 +540,12 @@ mod tests {
         let styles = vec![ParagraphStyling::default(); 3];
         let text = rich_text("Title", Vec::new(), styles);
         assert_eq!(visible_text(&text), "Title");
+    }
+
+    #[test]
+    fn rule_line_kind_keeps_unknown_values() {
+        assert_eq!(RuleLineKind::from(1), RuleLineKind::Lines);
+        assert_eq!(RuleLineKind::from(3), RuleLineKind::Margin);
+        assert_eq!(RuleLineKind::from(2), RuleLineKind::Unknown(2));
     }
 }
