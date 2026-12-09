@@ -213,6 +213,7 @@ pub mod page {
 
 /// The data that represents the contents of a OneNote section.
 pub mod contents {
+    pub use crate::one::property::ink_dimensions::InkDimension;
     pub use crate::onenote::content::Content;
     pub use crate::onenote::embedded_file::EmbeddedFile;
     pub use crate::onenote::image::Image;
