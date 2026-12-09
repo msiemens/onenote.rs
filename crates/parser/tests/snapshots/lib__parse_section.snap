@@ -7776,6 +7776,29 @@ Section {
                                             color: None,
                                             recognized_word: None,
                                             ignore_pressure: true,
+                                            fit_to_curve: false,
+                                            antialiased: false,
+                                            raster_operation: None,
+                                            dimensions: [
+                                                InkDimension {
+                                                    id: Guid {598A6A8F-52C0-4BA0-93AF-AF357411A561},
+                                                    limit_lower: -2147483648,
+                                                    limit_upper: 2147483647,
+                                                    units: 2,
+                                                    resolution: 1000.0,
+                                                },
+                                                InkDimension {
+                                                    id: Guid {B53F9F75-04E0-4498-A7EE-C30DBB5A9011},
+                                                    limit_lower: -2147483648,
+                                                    limit_upper: 2147483647,
+                                                    units: 2,
+                                                    resolution: 1000.0,
+                                                },
+                                            ],
+                                            dimension_values: [
+                                                None,
+                                                None,
+                                            ],
                                         },
                                     ],
                                 ),
@@ -7786,6 +7809,8 @@ Section {
                                 offset_vertical: Some(
                                     0.0,
                                 ),
+                                scaling_x: None,
+                                scaling_y: None,
                             },
                         ),
                         Outline(
