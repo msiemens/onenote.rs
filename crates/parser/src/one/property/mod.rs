@@ -220,4 +220,13 @@ pub(crate) enum PropertyType {
     RecognizedText = 0x1C0035DA,
     RecognizedTextLanguageId = 0x100035DC,
     RecognizedTextStrokeReferences = 0x1C0035DF,
+
+    // Undocumented (page background), verified against OneNote's `PageSettings` XML:
+    PageBackgroundColor = 0x14001D2A,
+    RuleLinesHorizontalKind = 0x14001CD3,
+    RuleLinesHorizontalSpacing = 0x14001CD4,
+    RuleLinesHorizontalColor = 0x14001CD5,
+    RuleLinesVerticalKind = 0x14001CD6,
+    RuleLinesVerticalSpacing = 0x14001CD7,
+    RuleLinesVerticalColor = 0x14001CD8,
 }

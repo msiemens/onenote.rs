@@ -597,6 +597,7 @@ Section {
                     height: Some(
                         21.75,
                     ),
+                    background: None,
                     contents: [
                         Outline(
                             Outline {

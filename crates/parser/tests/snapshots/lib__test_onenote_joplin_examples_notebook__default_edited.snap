@@ -403,6 +403,7 @@ Notebook {
                                 ),
                                 author: None,
                                 height: None,
+                                background: None,
                                 contents: [
                                     Outline(
                                         Outline {

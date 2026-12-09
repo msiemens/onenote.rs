@@ -1,6 +1,8 @@
 use crate::errors::Result;
 use crate::fsshttpb::data::exguid::ExGuid;
 use crate::one::property::author::Author;
+use crate::one::property::color::Color;
+use crate::one::property::color_ref::ColorRef;
 use crate::one::property::object_reference::ObjectReference;
 use crate::one::property::page_size::PageSize;
 use crate::one::property::time::Time;
@@ -33,6 +35,36 @@ pub(crate) struct Data {
     pub(crate) page_margin_bottom: Option<f32>,
     pub(crate) page_size: PageSize,
     pub(crate) rtl: bool,
+    pub(crate) background_color: Option<ColorRef>,
+    pub(crate) rule_lines_horizontal: Option<RuleLinesData>,
+    pub(crate) rule_lines_vertical: Option<RuleLinesData>,
+}
+
+/// One direction of a page's rule lines (undocumented properties).
+#[derive(Debug)]
+pub(crate) struct RuleLinesData {
+    pub(crate) kind: u32,
+    pub(crate) spacing: Option<f32>,
+    pub(crate) color: Option<Color>,
+}
+
+impl RuleLinesData {
+    fn parse(
+        kind: PropertyType,
+        spacing: PropertyType,
+        color: PropertyType,
+        object: &Object,
+    ) -> Result<Option<RuleLinesData>> {
+        let Some(kind) = simple::parse_u32(kind, object)? else {
+            return Ok(None);
+        };
+
+        Ok(Some(RuleLinesData {
+            kind,
+            spacing: simple::parse_f32(spacing, object)?,
+            color: Color::parse_argb(color, object)?,
+        }))
+    }
 }
 
 pub(crate) fn parse(object: &Object) -> Result<Data> {
@@ -61,6 +93,19 @@ pub(crate) fn parse(object: &Object) -> Result<Data> {
     let page_margin_bottom = simple::parse_f32(PropertyType::PageMarginBottom, object)?;
     let page_size = PageSize::parse(PropertyType::PageSize, object)?.unwrap_or_default();
     let rtl = simple::parse_bool(PropertyType::EditRootRtl, object)?.unwrap_or_default();
+    let background_color = ColorRef::parse(PropertyType::PageBackgroundColor, object)?;
+    let rule_lines_horizontal = RuleLinesData::parse(
+        PropertyType::RuleLinesHorizontalKind,
+        PropertyType::RuleLinesHorizontalSpacing,
+        PropertyType::RuleLinesHorizontalColor,
+        object,
+    )?;
+    let rule_lines_vertical = RuleLinesData::parse(
+        PropertyType::RuleLinesVerticalKind,
+        PropertyType::RuleLinesVerticalSpacing,
+        PropertyType::RuleLinesVerticalColor,
+        object,
+    )?;
 
     let data = Data {
         last_modified,
@@ -80,6 +125,9 @@ pub(crate) fn parse(object: &Object) -> Result<Data> {
         page_margin_bottom,
         page_size,
         rtl,
+        background_color,
+        rule_lines_horizontal,
+        rule_lines_vertical,
     };
 
     Ok(data)
