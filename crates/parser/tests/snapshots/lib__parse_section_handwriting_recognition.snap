@@ -451,6 +451,7 @@ Section {
                     height: Some(
                         21.75,
                     ),
+                    background: None,
                     contents: [
                         Outline(
                             Outline {
@@ -25306,6 +25307,7 @@ Section {
                     height: Some(
                         21.75,
                     ),
+                    background: None,
                     contents: [],
                     ink_recognition: None,
                 },

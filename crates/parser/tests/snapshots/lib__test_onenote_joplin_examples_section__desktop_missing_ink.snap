@@ -451,6 +451,43 @@ Section {
                     height: Some(
                         21.75,
                     ),
+                    background: Some(
+                        PageBackground {
+                            color: None,
+                            horizontal: Some(
+                                RuleLines {
+                                    kind: Lines,
+                                    spacing: Some(
+                                        0.33333334,
+                                    ),
+                                    color: Some(
+                                        Color {
+                                            alpha: 255,
+                                            r: 202,
+                                            g: 235,
+                                            b: 253,
+                                        },
+                                    ),
+                                },
+                            ),
+                            vertical: Some(
+                                RuleLines {
+                                    kind: Lines,
+                                    spacing: Some(
+                                        0.33333334,
+                                    ),
+                                    color: Some(
+                                        Color {
+                                            alpha: 255,
+                                            r: 202,
+                                            g: 235,
+                                            b: 253,
+                                        },
+                                    ),
+                                },
+                            ),
+                        },
+                    ),
                     contents: [
                         Ink(
                             Ink {
@@ -68076,6 +68113,43 @@ Section {
                     ),
                     height: Some(
                         21.75,
+                    ),
+                    background: Some(
+                        PageBackground {
+                            color: None,
+                            horizontal: Some(
+                                RuleLines {
+                                    kind: Lines,
+                                    spacing: Some(
+                                        0.33333334,
+                                    ),
+                                    color: Some(
+                                        Color {
+                                            alpha: 255,
+                                            r: 202,
+                                            g: 235,
+                                            b: 253,
+                                        },
+                                    ),
+                                },
+                            ),
+                            vertical: Some(
+                                RuleLines {
+                                    kind: Lines,
+                                    spacing: Some(
+                                        0.33333334,
+                                    ),
+                                    color: Some(
+                                        Color {
+                                            alpha: 255,
+                                            r: 202,
+                                            g: 235,
+                                            b: 253,
+                                        },
+                                    ),
+                                },
+                            ),
+                        },
                     ),
                     contents: [
                         Outline(
